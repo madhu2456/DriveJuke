@@ -2,14 +2,20 @@ import express from "express";
 import type { Application } from "express";
 import type { AppConfig } from "./config.ts";
 import { securityHeaders } from "./middleware/securityHeaders.ts";
+import type { GetAccessToken } from "./proxyRange.ts";
 import { createAuthRouter } from "./routes/auth.ts";
+import { createFilesRouter } from "./routes/files.ts";
+import { createHealthzRouter } from "./routes/healthz.ts";
 import type { TokenStore } from "./tokenStore.ts";
 
 /** C-07 composition seam: T3 injects getAccessToken into deps; T5 mounts static after all API routes (m9/n6). */
-export function createApp(deps: { cfg: AppConfig; tokenStore: TokenStore }): Application {
+export function createApp(deps: { cfg: AppConfig; tokenStore: TokenStore; getAccessToken?: GetAccessToken }): Application {
   const app = express();
   app.set("sessionKey", deps.cfg.sessionKey); // requireAuth resolves its HMAC key per request (no cookie-parser dep)
+  app.set("cfg", deps.cfg); // T3: proxyRange resolves googleApiBase per request through this seam (B-03)
   app.use(securityHeaders);
   app.use(createAuthRouter(deps));
+  app.use(createFilesRouter({ getAccessToken: deps.getAccessToken })); // C-08: requireAuth BEFORE validateFileId
+  app.use(createHealthzRouter()); // n2: shared proxiedBytes counter
   return app;
 }
