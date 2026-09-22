@@ -6,7 +6,10 @@
   "scripts": {
     "start": "node --env-file=.env --watch server/index.ts",
     "test": "node --test 'tests/*.test.ts'",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "gate:bundle": "node scripts/bundleGate.mjs",
+    "gate:cdn": "node scripts/cdnGate.mjs"
   },
   "dependencies": {
     "express": "^5",

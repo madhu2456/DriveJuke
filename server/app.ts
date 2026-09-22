@@ -7,6 +7,7 @@ import { createAuthRouter } from "./routes/auth.ts";
 import { createFilesRouter } from "./routes/files.ts";
 import { createHealthzRouter } from "./routes/healthz.ts";
 import { createListRouter } from "./routes/list.ts";
+import { registerStatic } from "./static.ts";
 import type { TokenStore } from "./tokenStore.ts";
 
 /** C-07 composition seam: T3 injects getAccessToken into deps; T5 mounts static after all API routes (m9/n6). */
@@ -19,5 +20,6 @@ export function createApp(deps: { cfg: AppConfig; tokenStore: TokenStore; getAcc
   app.use(createFilesRouter({ getAccessToken: deps.getAccessToken })); // C-08: requireAuth BEFORE validateFileId
   app.use(createListRouter({ getAccessToken: deps.getAccessToken })); // T4: /api/files collection + /api/folders/:folderId/files — C-02-disjoint from /api/files/:fileId (segment counts differ; order cannot shadow)
   app.use(createHealthzRouter()); // n2: shared proxiedBytes counter
+  registerStatic(app); // T5 m9/n6: static LAST — after every API route so express.static never shadows /api or /healthz
   return app;
 }
