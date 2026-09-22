@@ -37,6 +37,15 @@ test("M-06 warn: every redact-list key renders [redacted]; security events emit 
   assert.equal(obj.event, "token_store_decrypt_failed");
 });
 
+test("F2 recursive redact: nested redact-list keys render [redacted]; nested numeric code passes", () => {
+  const { lines, sink } = grab();
+  createLogger(sink).info("nested_redact", { ctx: { refresh_token: "s3cr3t-nested-003", code: 500 }, items: [{ client_secret: "s3cr3t-arr-004" }] });
+  const obj = JSON.parse(lines[0]) as { ctx: Record<string, unknown>; items: Array<Record<string, unknown>> };
+  assert.deepEqual(obj.ctx, { refresh_token: "[redacted]", code: 500 }, "nested secret redacted, nested numeric code passes through");
+  assert.deepEqual(obj.items[0], { client_secret: "[redacted]" }, "secrets inside array elements must redact");
+  assert.ok(!lines[0].includes("s3cr3t"), "raw nested secrets must never appear in the line");
+});
+
 test("M-06 shape: one single-line JSON object per call with level, event, merged fields", () => {
   const { lines, sink } = grab();
   const log = createLogger(sink);

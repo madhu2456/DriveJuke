@@ -27,3 +27,7 @@
 ## Ledger notes (non-blocking label fixes)
 - Any "N-16" label on the §1.16 accidental cross-project-reference guard reads **NIT-10** (guard substance at T5).
 - Loop-4 reviewer majors are disambiguated: **RV-M1** = `undici@7.29.1` exact pin; **RV-M2** = `server/googleUrls.ts` T3/T4 ownership.
+
+## Session cookies & refresh cadence (NEW-03(b), T1)
+- Consolidated cookie flags — `dp_session`: HttpOnly, SameSite=Lax, Path=/, no Domain, Secure=false (over http://localhost), Max-Age=604800; `dp_state`/`dp_pkce`: HttpOnly, SameSite=Lax, Path=/, Max-Age=600.
+- Google Testing-mode refresh tokens expire after ~7 days — coincident with `dp_session`'s 604800 s (7-day) Max-Age, so the refresh-token expiry and session cadence align: expect a re-login about weekly while in Testing mode.

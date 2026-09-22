@@ -137,6 +137,21 @@ test("H-06 transient 5xx → UPSTREAM_ERROR-class failure with tokens KEPT (retr
   assert.equal(okHits, 1, "exactly one successful retry");
 });
 
+test("F1(b): invalid_grant never clears a refresh_token rotated by a concurrent refresh", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  const a = mock();
+  let signal!: () => void;
+  const dispatched = new Promise<void>((r) => { signal = r; });
+  const store = new TokenStore(file, KEY, { ...OAUTH, tokenUrl: TOKEN_URL });
+  a.get(BASE).intercept(TP).reply(() => { signal(); return { statusCode: 400, data: JSON.stringify({ error: "invalid_grant" }) }; }).delay(150).times(1);
+  await store.save(SUB_A, expired());
+  const p = store.getAccessToken();
+  await Promise.race([dispatched, p.then(() => null, () => null)]); // refresh reached the endpoint (or p already failed hard)
+  await store.save(SUB_A, fresh("ya29.ROT", "rt-rotated")); // concurrent refresh rotates the store before invalid_grant is handled
+  await assert.rejects(p, /rotated concurrently/, "stale invalid_grant must be retryable, never a store wipe");
+  assert.equal(await store.getAccessToken(), "ya29.ROT", "rotated refresh_token must survive invalid_grant handling");
+});
+
 test("m13 wrong key + GCM bit-flip: both swallow → one structured warn each, no secrets, AUTH_REQUIRED", async () => {
   mock(); // no interceptors → any upstream attempt fails instead of hitting the real network
   const f1 = path.join(await tmpDir(), "tokens.enc");
