@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { MockAgent, setGlobalDispatcher } from "undici";
+import { TokenStore } from "../server/tokenStore.ts";
+
+type Pair = Parameters<TokenStore["save"]>[1];
+
+const KEY = Buffer.alloc(32, 7);
+const WRONG_KEY = Buffer.alloc(32, 9);
+const BASE = "http://mock.oauth.test"; // C-06 non-default token seam
+const TOKEN_URL = `${BASE}/oauth2/token`; // exact refresh URL contract
+const TP = { path: "/oauth2/token", method: "POST" };
+const OAUTH = { clientId: "cid", clientSecret: "csec" };
+const SUB_A = "sub-alpha";
+const SUB_B = "sub-beta";
+const NEW_ACCESS = "ya29.NEW";
+
+// TokenPair shape assumption: Google wire fields (access_token/refresh_token/expires_in) ± expires_at epoch-seconds.
+const fresh = (at: string, rt: string): Pair => ({ access_token: at, refresh_token: rt, expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600 } as Pair);
+const expired = (): Pair => ({ access_token: "ya29.OLD", refresh_token: "rt-old", expires_in: -60, expires_at: Math.floor(Date.now() / 1000) - 60 } as Pair);
+const okBody = () => JSON.stringify({ access_token: NEW_ACCESS, refresh_token: "rt-new", expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600 });
+
+let agent: MockAgent | undefined;
+const dirs: string[] = [];
+afterEach(async () => {
+  if (agent) { await agent.close(); agent = undefined; }
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+// m12: every fixture lives in an ephemeral mkdtemp dir — production .data/ is never touched.
+async function tmpDir(): Promise<string> { const d = await mkdtemp(path.join(tmpdir(), "dp-t1-")); dirs.push(d); return d; }
+// M1 global fetch patch: net disabled → any unmocked request (incl. oauth2.googleapis.com) fails hard.
+function mock(): MockAgent { agent = new MockAgent(); agent.disableNetConnect(); setGlobalDispatcher(agent); return agent; }
+
+async function captureLog<T>(fn: () => Promise<T>): Promise<{ value: T; lines: string[] }> {
+  const lines: string[] = [];
+  const ow = process.stdout.write;
+  const ew = process.stderr.write;
+  const grab = (chunk: unknown): boolean => { lines.push(String(chunk)); return true; };
+  process.stdout.write = grab as unknown as typeof process.stdout.write;
+  process.stderr.write = grab as unknown as typeof process.stderr.write;
+  try { return { value: await fn(), lines }; }
+  finally { process.stdout.write = ow; process.stderr.write = ew; }
+}
+
+function assertDecryptWarn(lines: string[], extraSecrets: string[]): void {
+  const all = lines.join("");
+  const warns = all.split("\n").filter((l) => l.includes("token_store_decrypt_failed"));
+  assert.equal(warns.length, 1, "exactly one structured token_store_decrypt_failed warn");
+  const obj = JSON.parse(warns[0]) as { level?: unknown; reason?: unknown };
+  assert.equal(obj.level, "warn", "decrypt failure is a security event → warn");
+  assert.ok(typeof obj.reason === "string" && obj.reason.length > 0, "warn must carry a non-empty reason");
+  for (const s of [KEY.toString("hex"), KEY.toString("base64"), ...extraSecrets]) assert.ok(!all.includes(s), "log must not contain key or ciphertext material");
+}
+
+test("M3+C-06: refresh POST body carries oauth fields; URL is exactly base/oauth2/token", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  const a = mock();
+  const hits: { origin: string; path: string; body: string }[] = [];
+  a.get(BASE).intercept(TP).reply((opts) => { hits.push({ origin: String(opts.origin), path: opts.path, body: String(opts.body) }); return { statusCode: 200, data: okBody() }; });
+  const store = new TokenStore(file, KEY, { ...OAUTH, tokenUrl: TOKEN_URL });
+  await store.save(SUB_A, expired());
+  assert.equal(await store.getAccessToken(), NEW_ACCESS, "refresh must yield the new access token");
+  assert.equal(hits.length, 1, "exactly one refresh request");
+  assert.equal(hits[0].origin, BASE, "C-06: refresh origin must be the configured non-default base");
+  assert.equal(hits[0].path, "/oauth2/token", "C-06: refresh path must be /oauth2/token");
+  assert.ok(!hits[0].origin.includes("oauth2.googleapis.com"), "refresh must never use oauth2.googleapis.com");
+  const p = new URLSearchParams(hits[0].body);
+  assert.equal(p.get("client_id"), OAUTH.clientId, "M3: body must carry client_id");
+  assert.equal(p.get("client_secret"), OAUTH.clientSecret, "M3: body must carry client_secret");
+  assert.equal(p.get("grant_type"), "refresh_token", "M3: body must carry grant_type=refresh_token");
+  assert.equal(p.get("refresh_token"), "rt-old", "body must carry the stored refresh_token");
+});
+
+test("H-01 single-flight: N=10 concurrent getAccessToken behind barrier → upstream counter === 1", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  const a = mock();
+  let counter = 0;
+  a.get(BASE).intercept(TP).reply(() => { counter++; return { statusCode: 200, data: okBody() }; }); // default times:1 → 2nd call fails outright
+  const store = new TokenStore(file, KEY, { ...OAUTH, tokenUrl: TOKEN_URL });
+  await store.save(SUB_A, expired());
+  // Barrier: all 10 calls issued in one synchronous tick before any reply can resolve.
+  const results: string[] = await Promise.all(Array.from({ length: 10 }, () => store.getAccessToken()));
+  assert.equal(counter, 1, "N concurrent callers must share one in-flight refresh");
+  assert.ok(results.every((t) => t === NEW_ACCESS), "every caller must receive the same refreshed token");
+});
+
+test("H-05 atomic write: 20 parallel saves for 2 subs → both present, 0700/0600, no stray tmp", async () => {
+  const dataDir = path.join(await tmpDir(), "data"); // store must create its .data equivalent itself
+  const file = path.join(dataDir, "tokens.enc");
+  mock(); // no interceptors + net disabled → ANY upstream call fails the test
+  const store = new TokenStore(file, KEY, OAUTH);
+  const pairA = fresh("ya29.ALPHA", "rt-alpha");
+  const pairB = fresh("ya29.BETA", "rt-beta");
+  await Promise.all(Array.from({ length: 20 }, (_, i) => store.save(i % 2 ? SUB_B : SUB_A, i % 2 ? pairB : pairA)));
+  assert.equal((await stat(dataDir)).mode & 0o777, 0o700, ".data equivalent dir must be 0700");
+  assert.equal((await stat(file)).mode & 0o777, 0o600, "tokens file must be 0600");
+  assert.deepEqual((await readdir(dataDir)).sort(), ["tokens.enc"], "no stray tmp files after saves");
+  const store2 = new TokenStore(file, KEY, OAUTH);
+  const t1 = await store2.getAccessToken();
+  assert.ok(t1 === "ya29.ALPHA" || t1 === "ya29.BETA", "file must decrypt to one of the two stored pairs, no network");
+  const activeWasA = t1 === "ya29.ALPHA";
+  await store2.clear(activeWasA ? SUB_A : SUB_B);
+  const t2 = await store2.getAccessToken();
+  assert.equal(t2, activeWasA ? "ya29.BETA" : "ya29.ALPHA", "second sub must survive: both present after parallel saves");
+});
+
+test("H-06 invalid_grant → AUTH_REQUIRED + clear(sub); retry never reaches upstream", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  const a = mock();
+  let igHits = 0;
+  let okHits = 0;
+  a.get(BASE).intercept(TP).reply(() => { igHits++; return { statusCode: 400, data: JSON.stringify({ error: "invalid_grant" }) }; }).times(1);
+  a.get(BASE).intercept(TP).reply(() => { okHits++; return { statusCode: 200, data: okBody() }; }).times(1);
+  const store = new TokenStore(file, KEY, { ...OAUTH, tokenUrl: TOKEN_URL });
+  await store.save(SUB_A, expired());
+  await assert.rejects(() => store.getAccessToken(), /AUTH_REQUIRED/, "invalid_grant must surface AUTH_REQUIRED");
+  assert.equal(igHits, 1, "refresh attempted exactly once");
+  await assert.rejects(() => store.getAccessToken(), /AUTH_REQUIRED/, "after clear(sub) the store must have no tokens");
+  assert.equal(okHits, 0, "clear(sub) proven: retry must not refresh (tokens were cleared)");
+});
+
+test("H-06 transient 5xx → UPSTREAM_ERROR-class failure with tokens KEPT (retry succeeds)", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  const a = mock();
+  let errHits = 0;
+  let okHits = 0;
+  a.get(BASE).intercept(TP).reply(() => { errHits++; return { statusCode: 500, data: JSON.stringify({ error: "server_error" }) }; }).times(1);
+  a.get(BASE).intercept(TP).reply(() => { okHits++; return { statusCode: 200, data: okBody() }; }).times(1);
+  const store = new TokenStore(file, KEY, { ...OAUTH, tokenUrl: TOKEN_URL });
+  await store.save(SUB_A, expired());
+  await assert.rejects(() => store.getAccessToken(), /UPSTREAM_ERROR/, "transient 5xx must fail UPSTREAM_ERROR-class, not AUTH_REQUIRED");
+  assert.equal(errHits, 1, "one failed refresh attempt");
+  assert.equal(await store.getAccessToken(), NEW_ACCESS, "tokens KEPT: refresh_token survived to power the retry");
+  assert.equal(okHits, 1, "exactly one successful retry");
+});
+
+test("m13 wrong key + GCM bit-flip: both swallow → one structured warn each, no secrets, AUTH_REQUIRED", async () => {
+  mock(); // no interceptors → any upstream attempt fails instead of hitting the real network
+  const f1 = path.join(await tmpDir(), "tokens.enc");
+  await new TokenStore(f1, KEY, OAUTH).save(SUB_A, fresh("ya29.X", "rt-x"));
+  const c1 = await readFile(f1);
+  const r1 = await captureLog(() => new TokenStore(f1, WRONG_KEY, OAUTH).getAccessToken().then(() => null, (e: unknown) => e));
+  assertDecryptWarn(r1.lines, [WRONG_KEY.toString("hex"), WRONG_KEY.toString("base64"), c1.toString("hex"), c1.toString("base64")]);
+  assert.match(String(r1.value), /AUTH_REQUIRED/, "undecryptable store must signal re-login, not crash");
+  const f2 = path.join(await tmpDir(), "tokens.enc");
+  await new TokenStore(f2, KEY, OAUTH).save(SUB_A, fresh("ya29.Y", "rt-y"));
+  const c2 = await readFile(f2);
+  assert.ok(c2.length > 8, "ciphertext fixture must be non-trivial");
+  c2[Math.floor(c2.length / 2)] ^= 0x01;
+  await writeFile(f2, c2);
+  const r2 = await captureLog(() => new TokenStore(f2, KEY, OAUTH).getAccessToken().then(() => null, (e: unknown) => e));
+  assertDecryptWarn(r2.lines, [c2.toString("hex"), c2.toString("base64")]);
+  assert.match(String(r2.value), /AUTH_REQUIRED/, "corrupt store must signal re-login, not crash");
+});
