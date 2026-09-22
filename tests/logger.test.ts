@@ -58,3 +58,26 @@ test("M-06 shape: one single-line JSON object per call with level, event, merged
   assert.equal(obj.fileId, "f-123");
   assert.equal(obj.code, 500, "fields must merge into the structured line");
 });
+
+// --- T2 security-gate carry-overs (APPENDED; T1 tests above untouched) ---
+test("R1: logger walk tolerates null/undefined array elements without throwing", () => {
+  const { lines, sink } = grab();
+  const log = createLogger(sink);
+  assert.doesNotThrow(() => log.info("array_nulls", { items: [null] }), "null inside an array must not throw");
+  assert.doesNotThrow(() => log.warn("array_undefined", { items: [undefined] }), "undefined inside an array must not throw");
+  assert.equal(lines.length, 2, "both calls must each emit exactly one structured line");
+  assert.equal((JSON.parse(lines[0]) as { items: unknown[] }).items[0], null, "null element must serialize as null");
+});
+
+class InstanceHolder { refresh_token: string; note = "ok"; constructor(t: string) { this.refresh_token = t; } }
+
+test("R2: redact-list key on a nested class instance (benign parent key) renders [redacted], no leak", () => {
+  const { lines, sink } = grab();
+  const SECRET = "s3cr3t-instance-007";
+  createLogger(sink).info("instance_redact", { audit: new InstanceHolder(SECRET) });
+  assert.equal(lines.length, 1, "one structured line per call");
+  const audit = (JSON.parse(lines[0]) as { audit: { refresh_token: unknown; note: unknown } }).audit;
+  assert.equal(audit.refresh_token, "[redacted]", "redact-list key on a class instance must be redacted");
+  assert.equal(audit.note, "ok", "benign keys on the instance must pass through unchanged");
+  assert.ok(!lines[0].includes(SECRET), "raw secret must never appear in the line");
+});
