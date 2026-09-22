@@ -170,3 +170,38 @@ test("m13 wrong key + GCM bit-flip: both swallow → one structured warn each, n
   assertDecryptWarn(r2.lines, [c2.toString("hex"), c2.toString("base64")]);
   assert.match(String(r2.value), /AUTH_REQUIRED/, "corrupt store must signal re-login, not crash");
 });
+
+// --- T2 security-gate remediation (F-1(b)/(c): APPENDED; existing tests above untouched) ---
+test("F-1(b): getRefreshToken returns the stored grant for a sub; null when absent (fresh store / unknown sub)", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  mock(); // read-only path: any upstream attempt fails hard
+  const store = new TokenStore(file, KEY, OAUTH);
+  assert.equal(await store.getRefreshToken(SUB_A), null, "fresh store has no grant");
+  await store.save(SUB_A, fresh("ya29.1", "rt-one"));
+  assert.equal(await store.getRefreshToken(SUB_A), "rt-one", "stored grant must be readable");
+  assert.equal(await store.getRefreshToken(SUB_B), null, "unknown sub → null");
+});
+
+test("F-1(c): save accepts a refreshless pair — keeps any stored grant, persists access-only when none exists", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  mock(); // net disabled: an access-only getAccessToken must not attempt upstream
+  const store = new TokenStore(file, KEY, OAUTH);
+  await store.save(SUB_A, fresh("ya29.KEEP", "rt-keep"));
+  await store.save(SUB_A, fresh("ya29.NEW1", "")); // repeat login where Google omitted the grant
+  assert.equal(await store.getRefreshToken(SUB_A), "rt-keep", "existing grant must survive a refreshless save");
+  await store.save(SUB_B, fresh("ya29.NEW2", "")); // first login ever without offline → access-only
+  assert.equal(await store.getRefreshToken(SUB_B), null, "no grant anywhere → access-only pair persisted, never thrown");
+  const back = new TokenStore(file, KEY, OAUTH);
+  assert.equal(await back.getAccessToken(), "ya29.NEW1", "fresh access-only token served with zero upstream calls (net disabled)");
+});
+
+test("F-1(c): stale access-only pair rejects AUTH_REQUIRED cleanly with ZERO upstream calls (never POST an empty refresh_token)", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  const a = mock();
+  let hits = 0;
+  a.get(BASE).intercept(TP).reply(() => { hits++; return { statusCode: 200, data: okBody() }; }); // any dispatch would increment this counter
+  const store = new TokenStore(file, KEY, { ...OAUTH, tokenUrl: TOKEN_URL });
+  await store.save(SUB_A, { access_token: "ya29.STALE", refresh_token: "", expires_in: -60, expires_at: Math.floor(Date.now() / 1000) - 60 } as Pair);
+  await assert.rejects(() => store.getAccessToken(), /AUTH_REQUIRED/, "no refresh grant → fail closed as AUTH_REQUIRED, no crash");
+  assert.equal(hits, 0, "zero upstream calls: the refresh path must fail before dispatch");
+});

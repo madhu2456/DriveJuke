@@ -81,3 +81,15 @@ test("R2: redact-list key on a nested class instance (benign parent key) renders
   assert.equal(audit.note, "ok", "benign keys on the instance must pass through unchanged");
   assert.ok(!lines[0].includes(SECRET), "raw secret must never appear in the line");
 });
+
+// --- T2 security-gate remediation (DPDP F8: APPENDED; existing tests above untouched) ---
+test("DPDP F8: email and sub render [redacted] — personal-data keys are on the redact list", () => {
+  const { lines, sink } = grab();
+  createLogger(sink).warn("login_no_refresh_token", { email: "person@example.test", sub: "google-sub-999" });
+  assert.equal(lines.length, 1, "one structured line per call");
+  const obj = JSON.parse(lines[0]) as Record<string, unknown>;
+  assert.equal(obj.email, "[redacted]", "email must be redacted");
+  assert.equal(obj.sub, "[redacted]", "sub must be redacted");
+  assert.ok(!lines[0].includes("person@example.test") && !lines[0].includes("google-sub-999"), "raw personal data must never reach the log line");
+  assert.equal(obj.level, "warn", "event/level metadata still merges through");
+});

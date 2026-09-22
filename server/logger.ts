@@ -8,6 +8,7 @@ export interface Logger {
 const REDACT = new Set([
   "client_secret", "refresh_token", "access_token", "code",
   "code_verifier", "Authorization", "cookie", "dp_session",
+  "email", "sub", // DPDP F8: personal-data keys — redacted at any depth
 ]);
 
 /** F2 recursive redact: redact-list keys at ANY depth; any value type under a secret key (objects/
@@ -21,11 +22,13 @@ function redact(fields: Record<string, unknown>): Record<string, unknown> {
   }
   return out;
 }
-/** Value walker for nested objects/arrays: plain objects re-enter redact(); arrays map; other objects (Buffer, Date) pass. */
+/** Value walker: null/primitives verbatim (R1: null array elements never reach getPrototypeOf); arrays map;
+ * Buffer/Date pass (documented non-secret pass-through); else re-enter redact() so redact-list keys redact on class instances too (R2). */
 function walk(v: unknown): unknown {
+  if (v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) return v.map(walk);
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null ? redact(v as Record<string, unknown>) : v;
+  if (v instanceof Date || v instanceof Buffer) return v;
+  return redact(v as Record<string, unknown>);
 }
 
 export function createLogger(sink?: (line: string) => void): Logger {

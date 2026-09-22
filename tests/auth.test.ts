@@ -33,14 +33,20 @@ function cookiePair(r: Response, n: string): string { const c = setCookieOf(r, n
 const cookieVal = (r: Response, n: string): string => cookiePair(r, n).slice(n.length + 1);
 
 const saves: Array<{ sub: string }> = []; // NEW-03(a) save-spy call log
+const saved: Array<{ sub: string; refresh_token: string }> = []; // F-1 save-payload spy (existing `saves` assertion untouched)
 const hits: Array<{ body: string }> = []; // captured token-exchange POST bodies
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); setGlobalDispatcher(new Agent()); });
 
-async function startApp(reply: { status?: number; body?: string } = {}): Promise<string> {
-  saves.length = 0; hits.length = 0;
+async function startApp(reply: { status?: number; body?: string } = {}, opts: { storedRefresh?: string | null } = {}): Promise<string> {
+  saves.length = 0; hits.length = 0; saved.length = 0;
   const cfg = loadConfig(env());
-  const tokenStore = { save: async (sub: string) => { saves.push({ sub }); }, clear: async (): Promise<void> => {}, getAccessToken: async (): Promise<string> => "unused" } as unknown as TokenStore; // TokenStore is a boundary collaborator; the unit under test is the auth app
+  const tokenStore = {
+    save: async (sub: string, t?: { refresh_token?: string }) => { saves.push({ sub }); saved.push({ sub, refresh_token: t?.refresh_token ?? "" }); },
+    clear: async (): Promise<void> => {},
+    getAccessToken: async (): Promise<string> => "unused",
+    getRefreshToken: async (sub: string): Promise<string | null> => (sub === SUB && typeof opts.storedRefresh === "string" ? opts.storedRefresh : null), // F-1(b) seam
+  } as unknown as TokenStore; // TokenStore is a boundary collaborator; the unit under test is the auth app
   const a = new MockAgent();
   a.enableNetConnect((h: string) => h.includes("127.0.0.1")); // test→server passes through; every other origin must be intercepted (M1 global fetch patch)
   setGlobalDispatcher(a);
@@ -218,4 +224,64 @@ test("M-03: server binds 127.0.0.1 — loopback reachable, non-loopback refused 
     if (i.family !== "IPv4" || i.internal) continue;
     assert.equal(await get(`http://${i.address}:${port}`).then(() => true, () => false), false, `${i.address} must refuse: 0.0.0.0 bind is forbidden (M-03)`);
   }
+});
+
+// --- T2 security-gate remediation (F-1..F-4: APPENDED; existing tests above untouched) ---
+
+test("F-1(a): authorize URL carries access_type=offline so Google issues a refresh_token", async () => {
+  const base = await startApp();
+  const { r } = await login(base);
+  const u = new URL(String(r.headers.get("location")));
+  assert.equal(u.searchParams.get("access_type"), "offline", "F-1: offline access is required for refresh_token issuance");
+});
+
+test("F-1(b): repeat login without refresh_token in the exchange response reuses the stored grant for the sub", async () => {
+  const refreshless = JSON.stringify({ access_token: "ya29.no-rt", expires_in: 3600, id_token: idToken(SUB, EMAIL) });
+  const base = await startApp({ body: refreshless }, { storedRefresh: "rt-stored" });
+  const l = await login(base);
+  const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  assert.equal(r.status, 302, "valid-but-refreshless exchange must still establish a session");
+  assert.equal(saves.length, 1, "exactly one save");
+  assert.equal(saved[0]?.refresh_token, "rt-stored", "stored refresh grant must be reused when Google omits it");
+});
+
+test("F-1(c): no refresh token anywhere → graceful access-only save + exactly one structured login_no_refresh_token warn, never 500", async () => {
+  const refreshless = JSON.stringify({ access_token: "ya29.no-rt", expires_in: 3600, id_token: idToken(SUB, EMAIL) });
+  const base = await startApp({ body: refreshless }, { storedRefresh: null });
+  const l = await login(base);
+  const lines: string[] = [];
+  const ow = process.stdout.write;
+  process.stdout.write = ((chunk: unknown) => { lines.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  let r: Response;
+  try { r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie }); }
+  finally { process.stdout.write = ow; }
+  assert.equal(r.status, 302, "valid-but-refreshless login must not 500 (graceful save)");
+  assert.equal(saves.length, 1, "access-only pair is saved, never thrown");
+  assert.equal(saved[0]?.refresh_token, "", "no refresh grant anywhere → persist access-only");
+  assert.equal(setCookieOf(r, "dp_session") !== undefined, true, "graceful save still issues dp_session");
+  const warn = lines.join("").split("\n").filter((line) => line.includes("login_no_refresh_token"));
+  assert.equal(warn.length, 1, "exactly one structured login_no_refresh_token warn");
+  assert.equal((JSON.parse(warn[0] ?? "{}") as { level?: string }).level, "warn", "security/DPDP event emits at warn");
+});
+
+test("F-3: numeric id_token → graceful 4xx (401-class), 0 saves, no dp_session, no 500 crash", async () => {
+  const base = await startApp({ body: JSON.stringify({ access_token: "ya29.x", refresh_token: "rt", expires_in: 3600, id_token: 1234567890 }) });
+  const l = await login(base);
+  const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  assert.notEqual(r.status, 500, "non-string id_token must not crash the callback");
+  assert.ok(r.status >= 400 && r.status < 500, "graceful 4xx (401-class) response");
+  assert.equal(saves.length, 0, "zero saves for an invalid response");
+  assert.equal(setCookieOf(r, "dp_session"), undefined, "no dp_session on an invalid response");
+});
+
+test("F-4: dp_state present but dp_pkce missing/empty → 400 before the exchange (zero token-endpoint hits)", async () => {
+  const base = await startApp();
+  const l = await login(base);
+  const stateOnly = `dp_state=${l.state}`;
+  for (const cookie of [stateOnly, `${stateOnly}; dp_pkce=`]) {
+    const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie });
+    assert.equal(r.status, 400, "missing/empty PKCE verifier must short-circuit with 400");
+    assert.equal(setCookieOf(r, "dp_session"), undefined, "no session without a PKCE verifier");
+  }
+  assert.equal(hits.length, 0, "hits must stay 0: never POST an empty code_verifier (client_secret stays home)");
 });

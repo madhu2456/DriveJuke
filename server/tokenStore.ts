@@ -62,6 +62,8 @@ export class TokenStore {
       fresh = typeof pair.expires_at === "number" && pair.expires_at > Math.floor(Date.now() / 1000) + EXPIRY_SKEW_SECONDS;
     }
     if (fresh && !opts?.forceRefresh) return pair.access_token;
+    // F-1(c): access-only pair → fail closed AUTH_REQUIRED BEFORE dispatching any upstream refresh (never POST an empty refresh_token).
+    if (!pair.refresh_token) throw new Error("AUTH_REQUIRED: no stored refresh token (login required)");
     let pending = this.inflight.get(sub);
     if (!pending) {
       const tracked: Promise<TokenPair> = this.refresh(sub, pair).finally(() => {
@@ -74,12 +76,21 @@ export class TokenStore {
   }
 
   async save(sub: string, t: TokenPair): Promise<void> {
-    if (!sub || !t?.access_token || !t.refresh_token) throw new Error("TokenStore.save: sub and TokenPair with access_token and refresh_token are required");
+    // F-1(c): refresh_token is no longer a hard requirement — a refreshless pair keeps any stored grant, or persists access-only when none exists (login must never 500 here).
+    if (!sub || !t?.access_token) throw new Error("TokenStore.save: sub and TokenPair with access_token are required");
     return this.lock(async () => {
       const map = await this.load();
-      map[sub] = t;
+      const prev = map[sub];
+      map[sub] = t.refresh_token ? t : { ...t, refresh_token: prev?.refresh_token ?? "" };
       await this.persist(map);
     });
+  }
+
+  /** F-1(b): read the stored refresh grant for a sub (repeat logins where Google omits refresh_token); null when absent. Read-only — no lock needed, consistent with getAccessToken's load. */
+  async getRefreshToken(sub: string): Promise<string | null> {
+    if (!sub) return null;
+    const map = await this.load();
+    return map[sub]?.refresh_token || null;
   }
 
   async clear(sub: string): Promise<void> {

@@ -49,3 +49,17 @@ test("R2 cache policy: no-store on /api/* + /healthz, private,no-store on /api/f
     assert.equal(res.headers.get("cache-control"), null, `${p} must not receive a Cache-Control policy (express.static defaults)`);
   }
 });
+
+// --- T2 security-gate remediation (F-2: APPENDED; existing tests above untouched) ---
+test("F-2: cache policy follows case-insensitive Express routing — case variants carry the same Cache-Control", async () => {
+  const base = await start();
+  const api = await fetch(`${base}/API/ping`);
+  assert.equal(api.status, 200, "control: Express routes /API/ping case-insensitively");
+  assert.equal(api.headers.get("cache-control"), "no-store", "case-variant API path must still carry no-store");
+  const hz = await fetch(`${base}/HEALTHZ`);
+  assert.equal(hz.headers.get("cache-control"), "no-store", "case-variant healthz must still carry no-store");
+  const proxy = await fetch(`${base}/API/Files/abcde12345`);
+  assert.equal(proxy.headers.get("cache-control"), "private, no-store", "case-variant proxy path must still carry private, no-store");
+  const stat = await fetch(`${base}/APP.CSS`);
+  assert.equal(stat.headers.get("cache-control"), null, "case-variant static path still gets no cache policy");
+});
