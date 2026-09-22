@@ -249,3 +249,47 @@ test("buildListUrl (M2 co-owned googleUrls.ts): folderId present ⇒ parents q; 
   assert.equal(folderless.searchParams.get("q"), ROOT_Q, "T4 no-parents branch: predicate minus parents clause");
   assert.ok(!folderless.toString().includes("root"), "no 'root' sentinel anywhere in the folderless URL");
 });
+
+test("M4 mirror on list routes (shared handleList): upstream 401 ⇒ exactly ONE silent refresh retry ⇒ 200 listing; persistent 401 ⇒ 401 {error:AUTH_REQUIRED} (NEVER 'Unauthorized'), token calls 2, upstream 2", async () => {
+  let tokenCalls = 0;
+  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEPLAYER_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
+  const s = createApp({ cfg, tokenStore: {} as TokenStore, getAccessToken: async (): Promise<string> => { tokenCalls++; return TOK; } }).listen(0, "127.0.0.1");
+  cleanups.push(() => new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); })); await once(s, "listening");
+  const base = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+  const cookie = `dp_session=${signSession({ email: "u@x.test", exp: Math.floor(Date.now() / 1000) + 3600 }, cfg.sessionKey)}`;
+  up = (q, s2) => { if (reqs.length === 1) { s2.statusCode = 401; s2.end(); } else json([MP4])(q, s2); }; // first upstream call 401s, the ONE retry serves the listing
+  const r1 = await fetch(`${base}/api/files`, { headers: { cookie } });
+  assert.equal(r1.status, 200, "transient upstream 401 ⇒ silent retry ⇒ 200 listing");
+  assert.equal(tokenCalls, 2, "exactly ONE silent refresh — the SECOND getAccessToken() call");
+  assert.equal(reqs.length, 2, "exactly ONE retry upstream dispatch");
+  tokenCalls = 0; up = (_q, s2) => { s2.statusCode = 401; s2.end(); }; // persistent upstream 401
+  const n = reqs.length; const r2 = await fetch(`${base}/api/files`, { headers: { cookie } });
+  assert.equal(r2.status, 401, "persistent upstream 401 ⇒ 401");
+  assert.deepEqual(await r2.json(), { error: "AUTH_REQUIRED" }, "T7 sign-in vocabulary — NOT {error:'Unauthorized'}");
+  assert.equal(tokenCalls, 2, "initial + exactly ONE refresh token call");
+  assert.equal(reqs.length - n, 2, "exactly TWO upstream dispatches — never a retry loop");
+});
+
+test("LOW#3 path-vs-query folderId conflict: query folderId on GET /api/folders/:folderId/files ⇒ 400 {error:bad_request}, ZERO upstream (never a silent path-wins)", async () => {
+  const { base, cookie } = await startApp();
+  const r = await fetch(`${base}/api/folders/${FID}/files?folderId=other9`, { headers: { cookie } });
+  assert.equal(r.status, 400, "conflicting query folderId on the path-scoped route ⇒ 400");
+  assert.deepEqual(await r.json(), { error: "bad_request" });
+  assert.equal(reqs.length, 0, "conflict dispatches ZERO upstream");
+});
+
+test("LOW#4 empty/whitespace-only q treated as ABSENT: ?q= and ?q=%20 ⇒ upstream q has NO name contains clause", async () => {
+  up = json([]); const { base, cookie } = await startApp();
+  for (const p of ["/api/files?q=", "/api/files?q=%20"]) {
+    const r = await fetch(`${base}${p}`, { headers: { cookie } });
+    assert.equal(r.status, 200, `${p} ⇒ 200`);
+    assert.equal(upstream(reqs.length - 1).searchParams.get("q"), ROOT_Q, `${p} ⇒ no name contains clause (q === ROOT_Q)`);
+  }
+});
+
+test("m11 pin: non-numeric pageSize (abc) ⇒ 400 {error:bad_request} with ZERO upstream (shared validateListQuery)", async () => {
+  const { base, cookie } = await startApp(); const r = await fetch(`${base}/api/files?pageSize=abc`, { headers: { cookie } });
+  assert.equal(r.status, 400, "non-numeric pageSize ⇒ 400");
+  assert.deepEqual(await r.json(), { error: "bad_request" });
+  assert.equal(reqs.length, 0, "non-numeric pageSize dispatches ZERO upstream");
+});

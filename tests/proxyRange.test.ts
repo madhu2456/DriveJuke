@@ -207,9 +207,9 @@ test("n2: proxied bytes surface at GET /healthz {ok:true, proxiedBytes:n>0} on t
   assert.ok((j.proxiedBytes ?? 0) >= mark + 777, "counter grew by the proxied bytes (n > 0)");
 });
 
-test("route-coexistence: GET /api/files (collection) is 404 at T3 — T4 mounts that route and flips this to 200/401", async () => {
-  const { base, cookie } = await startApp();
-  const r = await fetch(`${base}/api/files?pageSize=50`, { headers: { cookie } });
-  assert.equal(r.status, 404, "only /api/files/:fileId exists at T3; the collection route lands in T4");
-  assert.equal(reqs.length, 0, "unmatched collection path never reaches upstream");
+test("route-coexistence: T4 mounted the GET /api/files collection route — unauth flips to 401 (was 404 at T3), ZERO upstream", async () => {
+  const { base } = await startApp();
+  const r = await fetch(`${base}/api/files?pageSize=50`);
+  assert.equal(r.status, 401, "the collection route now exists at T4: requireAuth short-circuits unauthenticated requests with 401 (the T3 404 pin flips per the T4 plan)");
+  assert.equal(reqs.length, 0, "unauthenticated collection request never reaches upstream");
 });

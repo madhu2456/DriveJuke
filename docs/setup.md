@@ -24,6 +24,10 @@
 - Pre-first-commit: `git update-ref -d HEAD` resets the unborn repo; after the first commit, per-task rollback is `git checkout HEAD -- <files>`.
 - Stale-runtime-state rule: any revert touching keys/schema ⇒ `rm -rf .data dist` + re-login; `npm run build` after any revert touching T5/T6 files.
 
+## Browsing model (N-10, T4) — flat, no recursion
+- Listings are flat: `GET /api/folders/:folderId/files` returns exactly one folder level, and the folderless whole-library route `GET /api/files` (optional `folderId`/`q`/`pageSize`/`pageToken` query) is flat too — no folder recursion anywhere in v1.
+- Known v1 limitation (N-02): Google-native Docs/Sheets/Slides and shortcut mimetypes are excluded from listings by design (export-only) — the files.list mimeType predicate matches folders plus `video/*` and `audio/*` only.
+
 ## Ledger notes (non-blocking label fixes)
 - Any "N-16" label on the §1.16 accidental cross-project-reference guard reads **NIT-10** (guard substance at T5).
 - Loop-4 reviewer majors are disambiguated: **RV-M1** = `undici@7.29.1` exact pin; **RV-M2** = `server/googleUrls.ts` T3/T4 ownership.
