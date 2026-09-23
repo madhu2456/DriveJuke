@@ -98,6 +98,7 @@ test("H-02 repo-wide sink gate: grep -rnE 'innerHTML|outerHTML|insertAdjacentHTM
 });
 
 test("H-02 DOM half: the three hostile names render through renderList as INERT text only — zero created script/img/svg elements, verbatim textContent round-trip, nothing executed", () => {
+  fresh();
   const payloads = ['<img src=x onerror=alert(1)>', '<script>window.pwned=1</script>', '"><svg onload=alert(1)>'];
   renderList(container, payloads.map((name, i) => ({ id: `evil-${i}`, name, mimeType: "video/mp4" }) as FileItem));
   assert.equal(container.querySelectorAll("script, img, svg").length, 0, "hostile markup never materialises as elements (textContent/setAttribute only)");
