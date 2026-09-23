@@ -5,6 +5,9 @@
 - Erasable syntax only: NO `enum`, NO `namespace`, NO parameter properties, NO decorators — enforced by `erasableSyntaxOnly: true` plus review.
 - Relative imports in `.ts` files carry explicit `.ts` extensions; type-only imports use `import type`.
 
+## Install (run FIRST — before any build/start/test command)
+- Fresh clone ⇒ `npm ci` (the lockfile `package-lock.json` is committed, so `npm ci` is the reproducible install). No `npm install`/`npm ci` step exists anywhere else in this walkthrough: skipping it leaves `node_modules/` absent, so `npm run build`, `npm test`, and `npm start` all hard-fail `MODULE_NOT_FOUND` — and `npm start` additionally errors out if the `.env` below is missing (next section).
+
 ## Environment (`.env` — copy from `.env.example`)
 - Keys: `DP_SESSION_KEY` + `DRIVEPLAYER_TOKEN_KEY` (base64, must decode to exactly 32 bytes or `loadConfig` throws), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PORT=3000`, `GOOGLE_API_BASE` (tests only; default `https://www.googleapis.com`; empty value is safe), `BUNDLE_GATE_BYTES=153600`.
 - Generate both keys with `openssl rand -base64 32`.
@@ -18,7 +21,7 @@
 
 ## Browse origin (C-01, §1.13) — binding
 - Always browse `http://localhost:3000` (host-identical to `redirectUri`); a `127.0.0.1` address bar drops `dp_state` on Google's redirect ⇒ `STATE_MISMATCH` on every real login.
-- The server binds `127.0.0.1`; `localhost` resolves there. Caveat: if a resolver returns `::1` for `localhost` first, connections fail closed as refused — fix resolution (hosts file / `--dns-result-order`), NEVER widen the bind to `0.0.0.0`/`::`; bind policy unchanged.
+- The server binds `127.0.0.1`; `localhost` resolves there. Caveat: if a resolver returns `::1` for `localhost` first, connections fail closed as refused — fix resolution IN THE HOSTS FILE: keep a `127.0.0.1 localhost` entry present and remove (or deprioritize below IPv4) any `::1 localhost` entry so `localhost` resolves to the IPv4 loopback first; note Node's `--dns-result-order` flag is NOT a remedy — it only reorders Node's own DNS results and cannot affect the browser's localhost resolution. NEVER widen the bind to `0.0.0.0`/`::`; bind policy unchanged (optional client-side mitigation: Happy-Eyeballs IPv4-first retry).
 - Same rule, other port: `tests/e2e.test.ts` browses `http://localhost:3100` (child `PORT=3100`, ADV-2) — host `localhost` preserved, so the `STATE_MISMATCH` mechanics above apply to every port, not just 3000.
 
 ## Run order & browser prereqs (NEW-03(b) tail)
@@ -57,7 +60,7 @@ Cumulative convention (§1.14 / NEW-04, human-facing home — no README by desig
 |---|---|---|
 | 1 | `npm start` → open `http://localhost:3000` (NOT `127.0.0.1`: cookie host must equal `redirectUri` host or every login dies `STATE_MISMATCH`; server binds `127.0.0.1`, `localhost` resolves there; `::1`-first resolution ⇒ refused — fix resolution, never widen the bind). Automated root smoke `GET /` ⇒ title is COVERED by `tests/e2e.test.ts`; this human check remains. | pending — user execution (e2e root smoke machine-covered) |
 | 2 | Popup Google sign-in — restricted-scope consent (`drive.readonly`); allow popups for localhost (no in-page fallback). | pending — user execution (state/dp_state replay machine-covered by e2e; N-C15: e2e does NOT follow the 302 — 4th host outside the seam) |
-| 3 | DevTools Network: same-origin `GET /api/files/{id}` with `Range` ⇒ `206` AND zero requests to any host other than our origin — watch `cdn.plyr.io` AND `googleapis.com` (C-04/C-11). | pending — user execution (`gate:cdn` + e2e upstream-header assertions machine-covered) |
+| 3 | FIRST start playback: select/click a media row to play (the ranged request fires only on FIRST PLAY — nothing hits the proxy until then), THEN DevTools Network: same-origin `GET /api/files/{id}` with `Range` ⇒ `206` AND zero requests to any host other than our origin — watch `cdn.plyr.io` AND `googleapis.com` (C-04/C-11). | pending — user execution (`gate:cdn` + e2e upstream-header assertions machine-covered) |
 | 4 | Seek mid-file — playback resumes at the new position, bytes stream as ranged requests. | pending — user execution (R2 `private, no-store` + passthrough headers machine-covered by e2e) |
 | 5 | N/P keys advance the queue — NOTE: the keys are the ONLY queue control (no visible next/prev buttons, T10 carry). | pending — user execution (playlist/input behavior machine-covered by unit tests) |
 | 6 | Fullscreen toggles on the player. | pending — user execution (plyr options machine-covered by `tests/player.test.ts`) |
@@ -76,7 +79,7 @@ Cumulative convention (§1.14 / NEW-04, human-facing home — no README by desig
 - ADV-6: `401`/auth-failure events log at `warn` only — no metric or alert channel.
 - ADV-7: `X-Powered-By` and Express stack traces can surface on error paths (no helmet-style stripping).
 - T2 STATE_MISMATCH: state compare is cookie-host-dependent — browse host must equal `redirectUri` host (C-01 rule).
-- A-2: root listing truncates at 50 — `nextPageToken` is dropped, no paging UI in v1.
+- A-2: root listing truncates at 50 — the server passes `nextPageToken` through verbatim, but the CLIENT drops it (the field is never read from the response), and there is no paging UI in v1.
 - A-3: no search debounce/abort (frozen `ui.ts`) — one fetch per navigation, keystrokes fire sequentially.
 - N-C16: docs half of the authorize-host rule lives in code comments only — no gate enforces it.
 - seo A1/A2: advisory findings accepted with no change (no sitemap/robots work in v1).
