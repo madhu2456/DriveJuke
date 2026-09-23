@@ -63,12 +63,17 @@ export function mountPlayer(
   } else if (typeof el.canPlayType === "function" && el.canPlayType(mime) === "") {
     options.onError("CODEC_UNSUPPORTED"); // guarded consult — linkedom's video has no canPlayType
   }
-  el.addEventListener("error", () => {
+  // F7 (T9 co-owned delta — ui-ux T8 gate finding 2): named handler consts so destroy() can unbind BOTH
+  // before player.destroy()/video removal — real plyr blanks src on destroy, firing 'error'; a listener
+  // still bound at that point would surface a spurious onError AFTER teardown (detached element goes silent).
+  const errorHandler = (): void => {
     options.onError(MEDIA_ERRORS[el.error?.code ?? 0] ?? "MEDIA_ERR_SRC_NOT_SUPPORTED");
-  });
-  el.addEventListener("ended", () => {
+  };
+  const endedHandler = (): void => {
     options.onEnded();
-  });
+  };
+  el.addEventListener("error", errorHandler);
+  el.addEventListener("ended", endedHandler);
   // C-04 (RPN 100): iconUrl and blankVideo are PINNED before every new Plyr call. plyr 3.8.4's
   // defaults ship as bundled config STRINGS — loadSprite:true, iconUrl=cdn.plyr.io/3.8.4/plyr.svg,
   // blankVideo=cdn.plyr.io/static/blank.mp4 — invisible to the C-11 dist injection-pattern scan, so
@@ -86,6 +91,8 @@ export function mountPlayer(
       el.setAttribute("src", src); // in-place rewrite: no rebind, no remount, player stays alive
     },
     destroy(): void {
+      el.removeEventListener("error", errorHandler); // F7: unbind BEFORE teardown — post-destroy dispatches are inert
+      el.removeEventListener("ended", endedHandler);
       player.destroy();
       el.remove();
     },

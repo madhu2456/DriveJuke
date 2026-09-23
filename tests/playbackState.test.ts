@@ -177,7 +177,7 @@ test("plan 408 pagehide flush (forced-write): a WITHHELD timeupdate write is FOR
 });
 
 test("plan 408 seek guard: with a stored resume value, ZERO currentTime writes between attach and loadedmetadata — timeupdate and pagehide flows never seek; attach itself writes nothing to the store", () => {
-  store.set("file:A", "42.5");
+  store.map.set("file:A", "42.5"); // seed bypasses the spy: setup is not an impl write (line 182 counts impl-originated sets only)
   attachPlaybackState(handle, store, keyFor, win);
   assert.equal(store.sets.length, 0, "attach performs ZERO store.set (resume reads may not mutate)");
   setCT(5);
@@ -230,7 +230,7 @@ test("plan 410 Store = the KeyValueStore PARAM only: full lifecycle against the 
     get(): never { throw new Error("attachPlaybackState must not touch globalThis localStorage — persistence flows only through the KeyValueStore param (localStorage impl = T10 composition root)"); },
   });
   try {
-    store.set("file:A", "42.5");
+    store.map.set("file:A", "42.5"); // seed bypasses the spy: setup is not an impl write (line 241 counts impl-originated sets only)
     attachPlaybackState(handle, store, keyFor, win);
     setCT(3);
     fireMedia("timeupdate");
