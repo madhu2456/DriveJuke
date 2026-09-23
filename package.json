@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "gate:bundle": "node scripts/bundleGate.mjs",
-    "gate:cdn": "node scripts/cdnGate.mjs"
+    "gate:cdn": "node scripts/cdnGate.mjs",
+    "probe": "LIVE_PROBE=1 node scripts/live-probe.mjs"
   },
   "dependencies": {
     "express": "^5",

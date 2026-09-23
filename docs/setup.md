@@ -19,6 +19,11 @@
 ## Browse origin (C-01, §1.13) — binding
 - Always browse `http://localhost:3000` (host-identical to `redirectUri`); a `127.0.0.1` address bar drops `dp_state` on Google's redirect ⇒ `STATE_MISMATCH` on every real login.
 - The server binds `127.0.0.1`; `localhost` resolves there. Caveat: if a resolver returns `::1` for `localhost` first, connections fail closed as refused — fix resolution (hosts file / `--dns-result-order`), NEVER widen the bind to `0.0.0.0`/`::`; bind policy unchanged.
+- Same rule, other port: `tests/e2e.test.ts` browses `http://localhost:3100` (child `PORT=3100`, ADV-2) — host `localhost` preserved, so the `STATE_MISMATCH` mechanics above apply to every port, not just 3000.
+
+## Run order & browser prereqs (NEW-03(b) tail)
+- **Build before serve:** run `npm run build` BEFORE `npm start` — v1 ships no runtime bundler; the server serves `dist/` as-is (seo #5b), so a skipped build ships stale or absent client code.
+- **Allow popups for `localhost`:** sign-in is a POPUP flow (server 302 → Google) with NO in-page fallback — a blocked popup means there is no way to log in (T10 a11y carry).
 
 ## Reverts (M-09)
 - Pre-first-commit: `git update-ref -d HEAD` resets the unborn repo; after the first commit, per-task rollback is `git checkout HEAD -- <files>`.
@@ -44,3 +49,44 @@
 - Personal-data inventory (consolidated, DPDP F4): `email` — lives only in the `dp_session` cookie payload (7-day Max-Age; cleared on logout or session expiry) and, like `sub`, is on the M-06 logger redact list (DPDP F8) so neither can reach a structured log line; `sub` + `access_token`/`refresh_token` — `.data/tokens.enc` (AES-256-GCM at rest, dir 0700 / file 0600); egress of these values is limited to Google OAuth/token endpoints (`accounts.google.com`, `oauth2.googleapis.com`) and Google API endpoints (`www.googleapis.com`) — nowhere else.
 - Erasure procedure (DPDP F4): (1) `GET /api/auth/logout` (clears `dp_session` + OAuth cookies), (2) `rm -f .data/tokens.enc` (drops `sub` + tokens — these **survive logout** until step 2), (3) clear site localStorage in the browser.
 - After all three steps no personal data remains server-side or client-side; the next login starts from an empty store.
+
+## Verification (m5 / M-12 — numbered walkthrough; results recorded in this table)
+Cumulative convention (§1.14 / NEW-04, human-facing home — no README by design, this file IS the project document): each milestone exit runs the ENTIRE suite — `npm run typecheck && npm test && npm run build && npm run gate:bundle && npm run gate:cdn && node --check scripts/live-probe.mjs` (six commands). Machine-covered today: e2e root smoke (`GET /` ⇒ `<title>DrivePlayer</title>`), `gate:cdn` (zero remote CDN in authored sources), `gate:bundle` (shipped client bundle ≤ **153,600 bytes** gz, `BUNDLE_GATE_BYTES=153600`).
+
+| # | Check (browser / DevTools / CLI) | Results |
+|---|---|---|
+| 1 | `npm start` → open `http://localhost:3000` (NOT `127.0.0.1`: cookie host must equal `redirectUri` host or every login dies `STATE_MISMATCH`; server binds `127.0.0.1`, `localhost` resolves there; `::1`-first resolution ⇒ refused — fix resolution, never widen the bind). Automated root smoke `GET /` ⇒ title is COVERED by `tests/e2e.test.ts`; this human check remains. | pending — user execution (e2e root smoke machine-covered) |
+| 2 | Popup Google sign-in — restricted-scope consent (`drive.readonly`); allow popups for localhost (no in-page fallback). | pending — user execution (state/dp_state replay machine-covered by e2e; N-C15: e2e does NOT follow the 302 — 4th host outside the seam) |
+| 3 | DevTools Network: same-origin `GET /api/files/{id}` with `Range` ⇒ `206` AND zero requests to any host other than our origin — watch `cdn.plyr.io` AND `googleapis.com` (C-04/C-11). | pending — user execution (`gate:cdn` + e2e upstream-header assertions machine-covered) |
+| 4 | Seek mid-file — playback resumes at the new position, bytes stream as ranged requests. | pending — user execution (R2 `private, no-store` + passthrough headers machine-covered by e2e) |
+| 5 | N/P keys advance the queue — NOTE: the keys are the ONLY queue control (no visible next/prev buttons, T10 carry). | pending — user execution (playlist/input behavior machine-covered by unit tests) |
+| 6 | Fullscreen toggles on the player. | pending — user execution (plyr options machine-covered by `tests/player.test.ts`) |
+| 7 | Hostile-filename folder renders as inert TEXT (`<img src=x onerror=alert(1)>` never parses; H-02). | pending — user execution (hostile name served verbatim by e2e + repo-wide innerHTML sink grep empty) |
+| 8 | Delete the cookie (DevTools → Application) ⇒ next API call `401` ⇒ sign-in prompt appears. | pending — user execution (401 vocab machine-covered by e2e + unit tests) |
+| 9 | `npm run probe` ONLY when `LIVE_PROBE=1` AND real `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` are present; otherwise the probe's results table records `skipped — reason: credentials absent` (ADV-3 / N-07 default-off). | pending — user execution (`node --check scripts/live-probe.mjs` machine-covered by the gate) |
+| + | Zero CSP violations in the DevTools console during playback/seek/fullscreen (T8's deferred check; C-04 removed the known violation source). | pending — user execution |
+
+## Known limitations (orchestrator custody register — one compact line each, ID cited)
+- T3-F2: no error-handling middleware / `NODE_ENV` distinction — finalhandler defaults stand (no task owner).
+- api-MINOR-1: pre-auth HTML decode path accepted as-is for v1 (decode-before-auth surface noted, not fixed).
+- ADV-1: corrupt or unreadable `.data/tokens.enc` degrades to `AUTH_REQUIRED` re-login — no store rebuild path.
+- ADV-3: `forceRefresh` exists only as an internal option — no user-facing refresh control.
+- ADV-4: upstream error classes collapse into coarse `{error}` bodies (HTTP status preserved, class not).
+- ADV-5: no explicit upstream timeouts — a hung Google response hangs the client request.
+- ADV-6: `401`/auth-failure events log at `warn` only — no metric or alert channel.
+- ADV-7: `X-Powered-By` and Express stack traces can surface on error paths (no helmet-style stripping).
+- T2 STATE_MISMATCH: state compare is cookie-host-dependent — browse host must equal `redirectUri` host (C-01 rule).
+- A-2: root listing truncates at 50 — `nextPageToken` is dropped, no paging UI in v1.
+- A-3: no search debounce/abort (frozen `ui.ts`) — one fetch per navigation, keystrokes fire sequentially.
+- N-C16: docs half of the authorize-host rule lives in code comments only — no gate enforces it.
+- seo A1/A2: advisory findings accepted with no change (no sitemap/robots work in v1).
+- seo #5b: build-before-serve is manual, no CI — forgetting `npm run build` ships a stale `dist/`.
+- a11y ADV-2: no `<main>` landmark in the shell markup.
+- a11y ADV-3: search input has an `aria-label` but no visible label.
+- a11y ADV-4: empty-name fallback for nameless files not implemented (blank row possible).
+- a11y ADV-5: target-size re-measure still pending the human walkthrough (T10 carry).
+- A-7: no `.gitignore` by design — discipline-based staging; NEVER `git add -A`, stage explicit paths only.
+- security LOW-1: `/401|AUTH_REQUIRED/` message-regex can false-trigger a sign-in popup if an upstream folder id contains "401" — cosmetic only.
+- T10 N/P-only control: keys are the only queue control, no visible queue buttons (strict 2.1.4: cannot be remapped or turned off).
+- T10 playlist rows inert: clicking a row does not jump playback — use N/P or re-select from the browse list.
+- T10 auth popup may be blocked (opens without a user gesture; no fallback button — allow popups for localhost).
