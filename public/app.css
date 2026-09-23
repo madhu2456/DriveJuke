@@ -31,3 +31,9 @@ body {
   outline: 2px solid #5b9cff;
   outline-offset: 2px;
 }
+
+/* T10 scoped amendment (ui-ux T8 prescription; app.css co-owned by T10 for this edit only): composition padding,
+   control wrapping, and the player-box reservation matching src/main.ts's `.player` box — palette untouched. */
+#app { padding: 0.5rem; }
+#app button { max-width: 100%; overflow-wrap: anywhere; }
+.player { aspect-ratio: 16 / 9; width: 100%; }

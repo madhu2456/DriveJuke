@@ -1,4 +1,68 @@
-// T6 composition-root stub (plan n5): T7+ build the real boot wiring here; T10's console/debugger grep gate removes this placeholder.
-console.log("DrivePlayer boot");
+import "plyr/dist/plyr.css"; // ui-ux T8 carry: LOCAL plyr CSS rides the bundle into dist/driveplayer.css (never an app.css @import)
+// DrivePlayer boot — T10 composition root (plan 419): list → queue → mount → playbackState → keys → auth.
+// Step-0 selection flow: the ONE queue.enqueue( per media selection lives inside mountBrowse's frozen T7 handler
+// (src/ui.ts); this root binds ONLY the dp:track fan-out — NEVER an enqueue-on-dp:track handler (it would loop).
+import { listFolder, type FileItem } from "./api.ts";
+import { startAuthPopup, type AuthApi, type Session } from "./auth.ts";
+import { bindKeys } from "./input.ts";
+import { attachPlaybackState, type KeyValueStore } from "./playbackState.ts";
+import { mountPlayer, type PlayerHandle } from "./player.ts";
+import { renderPlaylist } from "./playlist.ts";
+import { queue } from "./queue.ts";
+import { mountBrowse } from "./ui.ts";
 
-export {};
+// plan §0 "accurate unsupported message": onError code → honest human text (the first-wins gate renders ONE per track)
+const TEXT: Record<string, string> = {
+  CODEC_UNSUPPORTED: "unsupported media: this container or codec is not supported", MEDIA_ERR_ABORTED: "media loading was aborted", MEDIA_ERR_NETWORK: "network error while loading the media",
+  MEDIA_ERR_DECODE: "the media could not be decoded", MEDIA_ERR_SRC_NOT_SUPPORTED: "unsupported media source: this file cannot be played",
+};
+
+/** F2 mirror of the T9 pick handler: a literal non-empty item.src wins, else the same-origin proxy path. */
+const srcOf = (it: FileItem): string => { const s = (it as { src?: unknown }).src; return typeof s === "string" && s !== "" ? s : `/api/files/${encodeURIComponent(it.id)}`; };
+
+const app = document.getElementById("app");
+if (app === null) throw new Error("missing #app mount root"); // fail-fast: the T6 shell pins exactly one #app
+const box = document.createElement("div"), status = document.createElement("div"), panel = document.createElement("div"), slot = document.createElement("div");
+box.className = "player"; // .player CSS reservation (aspect-ratio) holds the layout before the lazy first mount
+status.setAttribute("role", "status"); // a11y ADV-1: ONE status element carries boot/auth/player failures
+app.append(box, status, panel, slot); // player box + status + playlist panel (aria-live) + browse slot
+
+const items: FileItem[] = []; // ruling ① ordered mirror — src/queue.ts exposes NO items accessor (O(1) index reads)
+let handle: PlayerHandle | null = null; // lazy FIRST-selection mount: an empty boot src would spuriously fire CODEC_UNSUPPORTED
+let errorShown = false; // FIRST-WINS per track: the first onError renders; follow-on codes are ignored until dp:track
+let signingIn = false; // ONE sign-in attempt at a time — repeated 401s never stack popups
+const show = (text: string): void => { status.textContent = text; }; // textContent only — H-02 inert rendering
+const store: KeyValueStore = { get: (k) => localStorage.getItem(k), set: (k, v) => { localStorage.setItem(k, v); } }; // F6 adapter
+const keyFor = (): string => `dp:resume:${items[queue.index]?.id ?? ""}`; // DB-3 prefix, file-id-keyed via O(1) index lookup
+const onPlayerError = (code: string): void => { if (!errorShown) { errorShown = true; show(TEXT[code] ?? `${code}: playback failed`); } };
+
+window.addEventListener("dp:track", (ev) => {
+  const d = (ev as CustomEvent<{ item: FileItem; index: number }>).detail;
+  items[d.index] = d.item; // enqueues arrive in order (0,1,2…) ⇒ the mirror stays dense; queue state is already mutated
+  errorShown = false; // the new track re-arms the first-wins error gate
+  renderPlaylist(panel, items, d.index); // (c) highlight re-render on EVERY track change (enqueue / next / prev)
+  if (handle !== null) return; // subsequent tracks: playbackState's OWN dp:track listener performs switchSource
+  handle = mountPlayer(box, { src: srcOf(d.item), title: d.item.name }, { onEnded: () => queue.next(), onError: onPlayerError });
+  attachPlaybackState(handle, store, keyFor, window); // perf-T9 attach-once, AFTER mount — never per track/render
+});
+bindKeys(window, { onNext: () => queue.next(), onPrev: () => queue.prev() }); // N/P advance + clamp (plan 424)
+renderPlaylist(panel, [], -1); // arm the aria-live panel at boot: "No tracks" until the first selection
+const api: AuthApi = { me: async (): Promise<Session | null> => { const r = await fetch("/api/auth/me"); return r.ok ? ((await r.json()) as Session) : null; } }; // 401 ⇒ null behind the seam
+
+const onFatal = (err: unknown): void => { // A-1 router: boot/async rejections land in the role=status renderer
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/401|AUTH_REQUIRED/.test(msg)) { signIn(); return; } // api.ts carries `HTTP 401` on the MESSAGE (there is no .status)
+  show(msg);
+};
+const signIn = (): void => {
+  if (signingIn) return;
+  signingIn = true;
+  void startAuthPopup(window, api).then(() => { signingIn = false; boot(); }, (e: unknown) => { signingIn = false; onFatal(e); });
+};
+const boot = (): void => {
+  void listFolder() // composition LIST step (plan 419), doubling as the auth gate (unauthenticated ⇒ HTTP 401 throw)
+    .then(() => { const root = document.createElement("div"); slot.replaceChildren(root); mountBrowse(root); }) // fresh child per mount: click listeners never stack
+    .catch(onFatal);
+};
+window.addEventListener("unhandledrejection", (ev) => { ev.preventDefault(); onFatal(ev.reason); }); // nav-time 401s route to the same prompt
+boot(); // initial list probe: 401 ⇒ sign-in popup, success ⇒ mountBrowse

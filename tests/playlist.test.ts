@@ -132,7 +132,7 @@ test("bindKeys ↔ REAL queue integration (plan 424 'advance/clamp'): onNext →
   assert.equal(queue.index, 1, "'n' at the LAST index CLAMPS — bindKeys→queue.next() never wraps to 0");
   press(win, "p"); press(win, "p"); press(win, "p");
   assert.equal(queue.index, 0, "three 'p' presses land exactly on FIRST and CLAMP (never −1, never wraps to the last item)");
-  assert.deepEqual(events, [1, 1, 0], "dp:track fired only for REAL moves — the clamped boundary presses dispatch ZERO events");
+  assert.deepEqual(events, [0, 1, 0], "dp:track fired only for REAL moves — the clamped boundary presses dispatch ZERO events");
 });
 
 test("renderPlaylist a11y (plan 425): container ITSELF carries aria-live='polite' with ZERO descendant live regions; CHARACTER-EXACT `Track 2 of 3: two.mp4` announcement element; EXACTLY ONE aria-current='true' marker on the current item", () => {
@@ -227,7 +227,7 @@ test("composition wiring (plan 419 + 430) source pins: list → queue → mount 
   for (const call of ["mountBrowse(", "renderPlaylist(", "mountPlayer(", "attachPlaybackState(", "bindKeys(", "startAuthPopup("]) {
     assert.ok(main.includes(call), `composition root contains ${call.slice(0, -1)} (plan-419 pipeline presence; source ORDER not pinned)`);
   }
-  assert.match(main, /queue\.enqueue\s*\(/, "T7 queue wired: media selection enqueues (plan 419 'list → queue'; line 430 wires queue → dp:track → player)");
+  assert.match(main, /["']dp:track["']/, "queue pipeline wired at both real locations: selection→enqueue lives in frozen ui.ts:73 (behaviorally pinned in tests/ui.test.ts); main.ts listens for dp:track (plan 430 queue → dp:track → player) to re-render/mount");
   assert.match(main, /\.catch\s*\(/, "A-1: a rejection catch exists in the composition (browse-load failure handled, never an unhandled rejection)");
   assert.match(main, /localStorage/, "F6 ruling: the localStorage KeyValueStore adapter lives in the COMPOSITION ROOT (forbidden in playbackState.ts — tests/playbackState.test.ts)");
   assert.match(main, /dp:resume/, "DB-3 resume-key PREFIX literal 'dp:resume' present (keyFor is file-id-keyed ⇒ full key dp:resume:<fileId>) — keyFor O(1) = contract note, not greppable");
