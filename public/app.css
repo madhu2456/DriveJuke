@@ -37,3 +37,7 @@ body {
 #app { padding: 0.5rem; }
 #app button { max-width: 100%; overflow-wrap: anywhere; }
 .player { aspect-ratio: 16 / 9; width: 100%; }
+
+/* a11y T8 must-fix: plyr #00b2ff accent fails 1.4.11/1.4.3 at 2.38:1 — pin darker accent; white on #0067b8 = 5.78:1 */
+:root { --plyr-video-control-background-hover: #0067b8; }
+:root { --plyr-control-toggle-checked-background: #0067b8; }
