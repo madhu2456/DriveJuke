@@ -29,9 +29,9 @@ row("env:GOOGLE_API_BASE", "pass", base === "https://www.googleapis.com" ? "defa
 
 let token = null;
 try {
-  if (!process.env.DRIVEPLAYER_TOKEN_KEY) row("store:getAccessToken", "skipped", "reason: DRIVEPLAYER_TOKEN_KEY absent");
+  if (!process.env.DRIVEJUKE_TOKEN_KEY) row("store:getAccessToken", "skipped", "reason: DRIVEJUKE_TOKEN_KEY absent");
   else {
-    const store = new TokenStore(".data/tokens.enc", Buffer.from(process.env.DRIVEPLAYER_TOKEN_KEY, "base64"), {
+    const store = new TokenStore(".data/tokens.enc", Buffer.from(process.env.DRIVEJUKE_TOKEN_KEY, "base64"), {
       clientId: cid, clientSecret: csec,
       ...(process.env.GOOGLE_API_BASE ? { tokenUrl: `${base}/oauth2/token` } : {}), // same derivation shape as loadConfig
     });

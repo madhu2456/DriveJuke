@@ -13,7 +13,7 @@
  * binds 127.0.0.1 (M-03) — never "fixed". Unit m14 still pins PORT=3000.
  *
  * NEW-4 precedence (empirically verified): child-injected env WINS over `--env-file` values (Node
- * prefers pre-set process.env). DP_SESSION_KEY/DRIVEPLAYER_TOKEN_KEY are REQUIRED by loadConfig —
+ * prefers pre-set process.env). DP_SESSION_KEY/DRIVEJUKE_TOKEN_KEY are REQUIRED by loadConfig —
  * test-only values injected into the CHILD ENV ONLY; this repo never writes .env. Child cwd is a
  * mkdtemp sandbox so the login's `.data/tokens.enc` lands outside the repo (A-7: no .gitignore —
  * discipline-based staging; a repo .data/ would pollute git status).
@@ -101,7 +101,7 @@ function dropLock(): void { try { if (readFileSync(LOCK, "utf8") === String(proc
 
 before(async () => {
   mock = await startMockGoogle();
-  sandbox = await mkdtemp(path.join(tmpdir(), "driveplayer-e2e-"));
+  sandbox = await mkdtemp(path.join(tmpdir(), "drivejuke-e2e-"));
   // Mechanism: `node --env-file-if-exists=.env server/index.ts` — array spawn args (no shell ⇒ no quoting
   // hazards), absolute script path, cwd sandboxed so the .env lookup finds none (child env is the only
   // config source) and .data/ writes stay outside the repo. Child-injected env wins over .env (NEW-4).
@@ -112,7 +112,7 @@ before(async () => {
       PORT: String(PORT),
       GOOGLE_API_BASE: mock.baseUrl, // tests-only seam key: `||`-defaulted, feeds apiBase AND derived tokenUrl
       DP_SESSION_KEY: KEY, // loadConfig-required — test-only values into the CHILD ENV, never .env
-      DRIVEPLAYER_TOKEN_KEY: KEY,
+      DRIVEJUKE_TOKEN_KEY: KEY,
       GOOGLE_CLIENT_ID: "e2e-client-id",
       GOOGLE_CLIENT_SECRET: "e2e-client-secret",
     },
@@ -187,12 +187,12 @@ test("folder list via mock: GET /api/folders/{id}/files ⇒ 200 single level + n
   assert.ok(body.files.some((f) => f.name === "nested.mp4"), "mock served the folder fixture (parents-clause query)");
 });
 
-test("NEW-02 root smoke: GET / ⇒ 200 with <title>DrivePlayer</title> (automated half of walkthrough item 1)", async () => {
+test("NEW-02 root smoke: GET / ⇒ 200 with <title>DriveJuke</title> (automated half of walkthrough item 1)", async () => {
   await takeLock(); // read public/index.html-equivalent ONLY under the shared T5 fixture mutex (see LOCK note)
   try {
     const r = await get("/");
     assert.equal(r.status, 200);
-    assert.match(await r.text(), /<title>DrivePlayer<\/title>/, "exact title through the served shell");
+    assert.match(await r.text(), /<title>DriveJuke<\/title>/, "exact title through the served shell");
   } finally { dropLock(); }
 });
 

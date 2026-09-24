@@ -35,8 +35,8 @@ before(async () => {
 });
 after(dropLock);
 
-test("m4: exact <title>DrivePlayer</title> asserted through the linkedom parse (not a source regex)", () => {
-  assert.equal(doc.querySelector("title")?.textContent, "DrivePlayer", "m4: exact title string");
+test("m4: exact <title>DriveJuke</title> asserted through the linkedom parse (not a source regex)", () => {
+  assert.equal(doc.querySelector("title")?.textContent, "DriveJuke", "m4: exact title string");
 });
 
 test("m6: ZERO style blocks and ZERO style attributes in index.html; exactly one module script with no inline body; all styles live in /app.css", () => {
@@ -50,12 +50,12 @@ test("m6: ZERO style blocks and ZERO style attributes in index.html; exactly one
   assert.ok(css.trim().length > 0, "public/app.css non-empty (single home for shell styling)");
 });
 
-test("shell references ONLY local assets: /app.css + /driveplayer.css links, module /driveplayer.js, charset + viewport metas, #app mount root (linkedom)", () => {
+test("shell references ONLY local assets: /app.css + /drivejuke.css links, module /drivejuke.js, charset + viewport metas, #app mount root (linkedom)", () => {
   const hrefs = [...doc.querySelectorAll('link[rel="stylesheet"]')].map((l) => l.getAttribute("href"));
-  assert.deepEqual(hrefs, ["/app.css", "/driveplayer.css"], "exactly the two local stylesheets, in order");
+  assert.deepEqual(hrefs, ["/app.css", "/drivejuke.css"], "exactly the two local stylesheets, in order");
   const s = doc.querySelector("script");
   assert.equal(s?.getAttribute("type"), "module", "module script only");
-  assert.equal(s?.getAttribute("src"), "/driveplayer.js", "local bundle reference (CSP 'self'; C-04 plyr sprite is same-origin /plyr.svg)");
+  assert.equal(s?.getAttribute("src"), "/drivejuke.js", "local bundle reference (CSP 'self'; C-04 plyr sprite is same-origin /plyr.svg)");
   assert.equal(doc.querySelector("meta[charset]")?.getAttribute("charset"), "utf-8", "charset meta present");
   assert.ok(doc.querySelector('meta[name="viewport"]')?.getAttribute("content"), "viewport meta present with content");
   assert.equal(doc.querySelectorAll("#app").length, 1, "exactly one #app mount root");
@@ -70,7 +70,7 @@ test("CSP-compatible by construction: every src/href is root-relative local; zer
 
 test("src/main.ts composition-root stub: present, minimal boot placeholder (plan n5 — T10's console gate removes it), no remote literals", () => {
   assert.ok(existsSync(join(ROOT, "src", "main.ts")), "stub exists");
-  assert.match(entry, /DrivePlayer boot/, "boot placeholder present for T6");
+  assert.match(entry, /DriveJuke boot/, "boot placeholder present for T6");
   assert.ok(!/https?:\/\//i.test(entry), "zero remote URL literals in src/main.ts");
 });
 

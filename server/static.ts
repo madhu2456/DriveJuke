@@ -12,5 +12,5 @@ export function registerStatic(app: Application): void {
   const pub = join(ROOT, "public");
   if (existsSync(pub)) app.use(express.static(pub)); // C-04: same-origin /plyr.svg (+ index.html/app.css from T6)
   const dist = join(ROOT, "dist");
-  if (existsSync(dist)) app.use(express.static(dist)); // /driveplayer.js + /driveplayer.css
+  if (existsSync(dist)) app.use(express.static(dist)); // /drivejuke.js + /drivejuke.css
 }

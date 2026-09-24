@@ -1,5 +1,5 @@
-import "plyr/dist/plyr.css"; // ui-ux T8 carry: LOCAL plyr CSS rides the bundle into dist/driveplayer.css (never an app.css @import)
-// DrivePlayer boot — T10 composition root (plan 419): list → queue → mount → playbackState → keys → auth.
+import "plyr/dist/plyr.css"; // ui-ux T8 carry: LOCAL plyr CSS rides the bundle into dist/drivejuke.css (never an app.css @import)
+// DriveJuke boot — T10 composition root (plan 419): list → queue → mount → playbackState → keys → auth.
 // Step-0 selection flow: the ONE queue.enqueue( per media selection lives inside mountBrowse's frozen T7 handler
 // (src/ui.ts); this root binds ONLY the dp:track fan-out — NEVER an enqueue-on-dp:track handler (it would loop).
 import { listFolder, type FileItem } from "./api.ts";

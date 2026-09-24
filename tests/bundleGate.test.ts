@@ -53,7 +53,7 @@ function dropEntryFixture(): void { // ONLY when this test created the fixture e
   if (existsSync(SRC) && readdirSync(SRC).length === 0) rmSync(SRC, { recursive: true });
 }
 async function startApp(): Promise<{ base: string; close: () => Promise<void> }> {
-  const cfg = loadConfig({ DP_SESSION_KEY: KEY, DRIVEPLAYER_TOKEN_KEY: KEY, PORT: "3000" });
+  const cfg = loadConfig({ DP_SESSION_KEY: KEY, DRIVEJUKE_TOKEN_KEY: KEY, PORT: "3000" });
   const app = createApp({ cfg, tokenStore: {} as TokenStore, getAccessToken: async (): Promise<string> => "TOK" });
   const s = app.listen(0, "127.0.0.1"); await once(s, "listening");
   return { base: `http://127.0.0.1:${(s.address() as AddressInfo).port}`, close: (): Promise<void> => new Promise((r) => { s.closeAllConnections(); s.close(() => r()); }) };
@@ -74,7 +74,7 @@ test("real state: build + bundleGate exit 0 (pre-T6 absence notice, dist NOT cre
   const entry = existsSync(ENTRY);
   const b = run("build.mjs");
   assert.equal(b.status, 0, b.out);
-  if (entry) assert.ok(existsSync(join(DIST, "driveplayer.js")), "post-T6: real build produced the artifact");
+  if (entry) assert.ok(existsSync(join(DIST, "drivejuke.js")), "post-T6: real build produced the artifact");
   else { assert.match(b.out, /src\/main\.ts absent/, "pre-T6 one-line notice"); assert.ok(!existsSync(DIST), "absence path must NOT create dist/"); }
   const g = run("bundleGate.mjs");
   assert.equal(g.status, 0, g.out);
@@ -89,7 +89,7 @@ test("strict (release-gate T6+): src/main.ts present but a dist artifact missing
     const r = run("bundleGate.mjs");
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /missing dist artifact/);
-    assert.match(r.out, /driveplayer\.js=false/);
+    assert.match(r.out, /drivejuke\.js=false/);
   } finally { if (!had) dropEntryFixture(); clearDist(); }
 });
 
@@ -97,8 +97,8 @@ test("m8/M-11 + DoD2 + NEW-4: env override, exact byte counts, <= boundary, ZERO
   clearDist(); mkdirSync(DIST, { recursive: true });
   const js = pseudo(6000); // incompressible: gz(js) ≈ 6000 B, far above the 1000 B override
   const css = pseudo(2000);
-  writeFileSync(join(DIST, "driveplayer.js"), js);
-  writeFileSync(join(DIST, "driveplayer.css"), css);
+  writeFileSync(join(DIST, "drivejuke.js"), js);
+  writeFileSync(join(DIST, "drivejuke.css"), css);
   const gzJs = gzipSync(js).length;
   const gzCss = gzipSync(css).length;
   const total = gzJs + gzCss;
@@ -119,7 +119,7 @@ test("m8/M-11 + DoD2 + NEW-4: env override, exact byte counts, <= boundary, ZERO
   } finally { clearDist(); }
 });
 
-test("build strict path: entry present => esbuild emits dist/driveplayer.js AND the dist/driveplayer.css sibling", () => {
+test("build strict path: entry present => esbuild emits dist/drivejuke.js AND the dist/drivejuke.css sibling", () => {
   const had = existsSync(ENTRY);
   if (!had) {
     mkdirSync(SRC, { recursive: true });
@@ -130,8 +130,8 @@ test("build strict path: entry present => esbuild emits dist/driveplayer.js AND 
   try {
     const r = run("build.mjs");
     assert.equal(r.status, 0, r.out);
-    assert.ok(existsSync(join(DIST, "driveplayer.js")), "js artifact exists");
-    assert.ok(existsSync(join(DIST, "driveplayer.css")), "CSS sibling exists");
+    assert.ok(existsSync(join(DIST, "drivejuke.js")), "js artifact exists");
+    assert.ok(existsSync(join(DIST, "drivejuke.css")), "CSS sibling exists");
   } finally { if (!had) dropEntryFixture(); clearDist(); }
 });
 
@@ -148,12 +148,12 @@ test("m16/M-07 + m9/n6: boots without dist/ (skip-if-absent), serves /plyr.svg +
     assert.match(svg.headers.get("content-type") ?? "", /svg/);
     assert.equal((await svg.arrayBuffer()).byteLength, 5669, "5669 vendored bytes on the wire");
   } finally { await app.close(); }
-  mkdirSync(DIST, { recursive: true }); writeFileSync(join(DIST, "driveplayer.js"), "/*t5-fixture*/\n");
+  mkdirSync(DIST, { recursive: true }); writeFileSync(join(DIST, "drivejuke.js"), "/*t5-fixture*/\n");
   const idx = join(ROOT, "public", "index.html"); const hadIdx = existsSync(idx);
   if (!hadIdx) writeFileSync(idx, "<!doctype html><title>t5-fixture</title>");
   app = await startApp(); // (2) dist/ present + an index.html-like file present
   try {
-    const js = await fetch(`${app.base}/driveplayer.js`);
+    const js = await fetch(`${app.base}/drivejuke.js`);
     assert.equal(js.status, 200, "bundle served once dist/ exists");
     assert.match(js.headers.get("content-type") ?? "", /javascript/);
     const root = await fetch(`${app.base}/`);

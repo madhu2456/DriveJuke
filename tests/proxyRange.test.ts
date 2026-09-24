@@ -47,7 +47,7 @@ afterEach(async () => {
 });
 
 async function startApp(getAccessToken: GetToken = async () => TOK): Promise<{ base: string; cookie: string }> {
-  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEPLAYER_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
+  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEJUKE_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
   const deps = { cfg, tokenStore: {} as TokenStore, getAccessToken }; // C-07 seam: getAccessToken injected into createApp deps
   const s = createApp(deps).listen(0, "127.0.0.1");
   cleanups.push(() => new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); }));

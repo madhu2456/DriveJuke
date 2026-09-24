@@ -1,4 +1,4 @@
-// T5 bundle gate (m8 / M-11): gzip(dist/driveplayer.js) + gzip(dist/driveplayer.css) <= Number(process.env.BUNDLE_GATE_BYTES || 153600).
+// T5 bundle gate (m8 / M-11): gzip(dist/drivejuke.js) + gzip(dist/drivejuke.css) <= Number(process.env.BUNDLE_GATE_BYTES || 153600).
 // NEW-4 falsy-empty guard: `||` (NOT `??`) — BUNDLE_GATE_BYTES="" must resolve to 153600 (Number("") === 0 would brick the gate).
 // M-11 read-only contract: this gate NEVER writes, moves, or mutates any repository file in any branch; it only measures and exits.
 // ORCHESTRATOR RESOLUTION 1: pre-T6 (src/main.ts absent AND dist artifacts absent) => exit 0 no-op notice; from T6 on, src/main.ts
@@ -7,8 +7,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 
 const entry = new URL("../src/main.ts", import.meta.url);
-const js = new URL("../dist/driveplayer.js", import.meta.url);
-const css = new URL("../dist/driveplayer.css", import.meta.url);
+const js = new URL("../dist/drivejuke.js", import.meta.url);
+const css = new URL("../dist/drivejuke.css", import.meta.url);
 const haveJs = existsSync(js);
 const haveCss = existsSync(css);
 const limit = Number(process.env.BUNDLE_GATE_BYTES || 153600); // NEW-4 `||` idiom: '' => 153600 default; M3: parsed limit validated fail-closed BEFORE any comparison (total > NaN is always false)
@@ -18,14 +18,14 @@ if (!existsSync(entry) && !haveJs && !haveCss) {
   process.exit(0);
 }
 if (!haveJs || !haveCss) {
-  console.error(`bundleGate: FAIL missing dist artifact(s): driveplayer.js=${haveJs} driveplayer.css=${haveCss} (run npm run build; src/main.ts exists => artifacts are mandatory)`);
+  console.error(`bundleGate: FAIL missing dist artifact(s): drivejuke.js=${haveJs} drivejuke.css=${haveCss} (run npm run build; src/main.ts exists => artifacts are mandatory)`);
   process.exit(1);
 }
 const gzJs = gzipSync(readFileSync(js)).length;
 const gzCss = gzipSync(readFileSync(css)).length;
 const total = gzJs + gzCss;
 if (total > limit) {
-  console.error(`bundleGate: FAIL gzip(driveplayer.js)=${gzJs} B + gzip(driveplayer.css)=${gzCss} B = ${total} B > BUNDLE_GATE_BYTES=${limit} B`);
+  console.error(`bundleGate: FAIL gzip(drivejuke.js)=${gzJs} B + gzip(drivejuke.css)=${gzCss} B = ${total} B > BUNDLE_GATE_BYTES=${limit} B`);
   process.exit(1);
 }
-console.log(`bundleGate: OK gzip(driveplayer.js)=${gzJs} B + gzip(driveplayer.css)=${gzCss} B = ${total} B <= ${limit} B`);
+console.log(`bundleGate: OK gzip(drivejuke.js)=${gzJs} B + gzip(drivejuke.css)=${gzCss} B = ${total} B <= ${limit} B`);

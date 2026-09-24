@@ -1,4 +1,4 @@
-# DrivePlayer — Setup
+# DriveJuke — Setup
 
 ## Toolchain (B-04)
 - Node `>=22.18` (native type stripping), ESM only (`"type": "module"`).
@@ -9,14 +9,14 @@
 - Fresh clone ⇒ `npm ci` (the lockfile `package-lock.json` is committed, so `npm ci` is the reproducible install). No `npm install`/`npm ci` step exists anywhere else in this walkthrough: skipping it leaves `node_modules/` absent, so `npm run build`, `npm test`, and `npm start` all hard-fail `MODULE_NOT_FOUND` — and `npm start` additionally errors out if the `.env` below is missing (next section).
 
 ## Environment (`.env` — copy from `.env.example`)
-- Keys: `DP_SESSION_KEY` + `DRIVEPLAYER_TOKEN_KEY` (base64, must decode to exactly 32 bytes or `loadConfig` throws), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PORT=3000`, `GOOGLE_API_BASE` (tests only; default `https://www.googleapis.com`; empty value is safe), `BUNDLE_GATE_BYTES=153600`.
+- Keys: `DP_SESSION_KEY` + `DRIVEJUKE_TOKEN_KEY` (base64, must decode to exactly 32 bytes or `loadConfig` throws), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PORT=3000`, `GOOGLE_API_BASE` (tests only; default `https://www.googleapis.com`; empty value is safe), `BUNDLE_GATE_BYTES=153600`.
 - Generate both keys with `openssl rand -base64 32`.
 - Loading: `npm start` runs `node --env-file=.env`; tests/e2e inject env programmatically and spawn with `--env-file-if-exists=.env`. Node's `--env-file` does NOT override pre-set `process.env` (child-injected `PORT`/`GOOGLE_API_BASE` win).
 - Empty or unset `GOOGLE_API_BASE` / `BUNDLE_GATE_BYTES` fall back to defaults (`||`-guarded in `loadConfig`, not `??`).
 
 ## Key rotation (B-01) — never conflate the two keys
 - `DP_SESSION_KEY` rotated ⇒ re-auth only; stored tokens survive.
-- `DRIVEPLAYER_TOKEN_KEY` rotated ⇒ `rm -f .data/tokens.enc` + re-login (ciphertext becomes undecryptable).
+- `DRIVEJUKE_TOKEN_KEY` rotated ⇒ `rm -f .data/tokens.enc` + re-login (ciphertext becomes undecryptable).
 - Conflation warning: the keys are not interchangeable; silently reusing one for the other breaks session verification or token decryption — no silent reuse.
 
 ## Browse origin (C-01, §1.13) — binding
@@ -54,7 +54,7 @@
 - After all three steps no personal data remains server-side or client-side; the next login starts from an empty store.
 
 ## Verification (m5 / M-12 — numbered walkthrough; results recorded in this table)
-Cumulative convention (§1.14 / NEW-04, human-facing home — no README by design, this file IS the project document): each milestone exit runs the ENTIRE suite — `npm run typecheck && npm test && npm run build && npm run gate:bundle && npm run gate:cdn && node --check scripts/live-probe.mjs` (six commands). Machine-covered today: e2e root smoke (`GET /` ⇒ `<title>DrivePlayer</title>`), `gate:cdn` (zero remote CDN in authored sources), `gate:bundle` (shipped client bundle ≤ **153,600 bytes** gz, `BUNDLE_GATE_BYTES=153600`).
+Cumulative convention (§1.14 / NEW-04, human-facing home — no README by design, this file IS the project document): each milestone exit runs the ENTIRE suite — `npm run typecheck && npm test && npm run build && npm run gate:bundle && npm run gate:cdn && node --check scripts/live-probe.mjs` (six commands). Machine-covered today: e2e root smoke (`GET /` ⇒ `<title>DriveJuke</title>`), `gate:cdn` (zero remote CDN in authored sources), `gate:bundle` (shipped client bundle ≤ **153,600 bytes** gz, `BUNDLE_GATE_BYTES=153600`).
 
 | # | Check (browser / DevTools / CLI) | Results |
 |---|---|---|
@@ -93,3 +93,9 @@ Cumulative convention (§1.14 / NEW-04, human-facing home — no README by desig
 - T10 N/P-only control: keys are the only queue control, no visible queue buttons (strict 2.1.4: cannot be remapped or turned off).
 - T10 playlist rows inert: clicking a row does not jump playback — use N/P or re-select from the browse list.
 - T10 auth popup may be blocked (opens without a user gesture; no fallback button — allow popups for localhost).
+
+## Naming (T12-D1)
+- Completed rename (T12-D1): bundle artifacts `driveplayer.js|css` → `drivejuke.js|css`; the token-key env identifier now uses the `DRIVEJUKE_` prefix (fresh values generated at first server-`.env` creation — D4b item 5); boot comment aligned to `DriveJuke boot`.
+- Historical codename: the pre-rename product name `DrivePlayer` and internal `driveplayer` tokens are retained HERE as the sole remaining brand-string carriers — no internal-identifier freeze policy applies anywhere else in the repo.
+- Host directory `/opt/driveplayer` intentionally unchanged (not a bundle artifact; pinned deliberately in `deploy/systemd/drivejuke.service` + `docs/deploy.md`).
+- Rename-option pricing history: see DP-PLAN-T12 §E (F17).

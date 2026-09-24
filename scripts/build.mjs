@@ -1,4 +1,4 @@
-// T5 client build (esbuild): src/main.ts -> dist/driveplayer.js (+ CSS sibling dist/driveplayer.css).
+// T5 client build (esbuild): src/main.ts -> dist/drivejuke.js (+ CSS sibling dist/drivejuke.css).
 // ORCHESTRATOR RESOLUTION 1 — absence-tolerant pre-T6: no src/main.ts => one-line notice, exit 0, dist/ NOT created.
 // Post-T6 strict: real bundle; an esbuild failure rejects (unhandled => non-zero exit), so gate:bundle sees a failed build.
 import { existsSync, writeFileSync } from "node:fs";
@@ -15,9 +15,9 @@ await build({
   bundle: true,
   format: "esm",
   minify: true,
-  outfile: fileURLToPath(new URL("../dist/driveplayer.js", import.meta.url)),
+  outfile: fileURLToPath(new URL("../dist/drivejuke.js", import.meta.url)),
   logLevel: "info",
 });
-// CSS sibling contract: esbuild emits dist/driveplayer.css whenever the entry graph imports CSS; keep the artifact present for gate:bundle even when it does not.
-const css = new URL("../dist/driveplayer.css", import.meta.url);
+// CSS sibling contract: esbuild emits dist/drivejuke.css whenever the entry graph imports CSS; keep the artifact present for gate:bundle even when it does not.
+const css = new URL("../dist/drivejuke.css", import.meta.url);
 if (!existsSync(css)) writeFileSync(css, "");

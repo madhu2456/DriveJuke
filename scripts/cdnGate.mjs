@@ -1,7 +1,7 @@
 // T5 CDN gate (N-01 / C-10 / C-11 / N-C16) — READ-ONLY (M-11: never mutates any repository file). Surfaces:
 //   (a) src/**/*.ts + EVERY file under public/** for https?:// — whitelisting *.w3.org/* ONLY (inline SVG namespaces are legal);
 //   (b) public/index.html for remote src|href (any http(s):// OR protocol-relative "//" value — the DOM loader surface, no whitelist);
-//   (c) dist/driveplayer.js for remote-INJECTION patterns only (<script … http …>, <link rel="stylesheet" … http …>) —
+//   (c) dist/drivejuke.js for remote-INJECTION patterns only (<script … http …>, <link rel="stylesheet" … http …>) —
 //       deliberately NOT a literal https:// scan: bundled plyr carries URL literals by design (C-11);
 //   (d) dist/**/*.css for https?:// minus w3.org + protocol-relative url(//) (same url() check on public/*.css in (a)) (app.css @import/url() baseline 0; plyr CSS url() baseline 0 — any hit is a regression).
 // N-C16 exclusion intent (documented — do not widen):
@@ -34,8 +34,8 @@ if (index) {
   const attrs = readFileSync(index, "utf8").match(/(?:\ssrc|\shref)\s*=\s*(?:"(?:https?:)?\/\/[^"]*"|'(?:https?:)?\/\/[^']*'|(?:https?:)?\/\/[^\s>]+)/gi) ?? [];
   for (const a of attrs) { const u = a.match(/(?:https?:)?\/\/[^\s"']+/i)?.[0]; if (u) flag(index, [u], "remote-attr"); }
 }
-// (c) dist/driveplayer.js — remote-injection patterns only (C-11)
-const js = join(ROOT, "dist", "driveplayer.js");
+// (c) dist/drivejuke.js — remote-injection patterns only (C-11)
+const js = join(ROOT, "dist", "drivejuke.js");
 if (existsSync(js)) {
   const tags = readFileSync(js, "utf8").match(/<(script|link)\b[^>]*>/gi) ?? [];
   for (const t of tags) if (/https?:\/\//i.test(t) && (/^<script/i.test(t) || /stylesheet/i.test(t))) flag(js, [t], "remote-injection");

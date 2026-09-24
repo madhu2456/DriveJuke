@@ -28,7 +28,7 @@ function decodeKey32(env: NodeJS.ProcessEnv, name: string): Buffer {
 
 export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   const sessionKey = decodeKey32(env, "DP_SESSION_KEY");
-  const tokenKey = decodeKey32(env, "DRIVEPLAYER_TOKEN_KEY");
+  const tokenKey = decodeKey32(env, "DRIVEJUKE_TOKEN_KEY");
   const port = Number(env.PORT || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`invalid PORT: ${String(env.PORT)}`);

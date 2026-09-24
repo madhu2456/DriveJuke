@@ -54,7 +54,7 @@ afterEach(async () => {
 });
 
 async function startApp(): Promise<{ base: string; cookie: string }> {
-  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEPLAYER_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
+  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEJUKE_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
   const deps = { cfg, tokenStore: {} as TokenStore, getAccessToken: async (): Promise<string> => TOK }; // C-07 seam: same deps shape T3 drives through createApp
   const s = createApp(deps).listen(0, "127.0.0.1");
   cleanups.push(() => new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); }));
@@ -239,7 +239,7 @@ test("C-13 + strict schema: size stays a decimal STRING, upstream extra keys str
 });
 
 test("buildListUrl (M2 co-owned googleUrls.ts): folderId present ⇒ parents q; absent ⇒ no-parents branch with NO 'root'; params via searchParams.set", () => {
-  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEPLAYER_TOKEN_KEY: KEY.toString("base64"), PORT: "3000" });
+  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEJUKE_TOKEN_KEY: KEY.toString("base64"), PORT: "3000" });
   const withFolder = buildListUrl(cfg, { folderId: FID, q: "clip", pageSize: 25, pageToken: "TOK1" });
   assert.equal(withFolder.searchParams.get("q"), `${FOLDER_Q(FID)} and name contains 'clip'`, "folder branch q exact");
   assert.equal(withFolder.searchParams.get("pageSize"), "25", "pageSize via searchParams.set");
@@ -252,7 +252,7 @@ test("buildListUrl (M2 co-owned googleUrls.ts): folderId present ⇒ parents q; 
 
 test("M4 mirror on list routes (shared handleList): upstream 401 ⇒ exactly ONE silent refresh retry ⇒ 200 listing; persistent 401 ⇒ 401 {error:AUTH_REQUIRED} (NEVER 'Unauthorized'), token calls 2, upstream 2", async () => {
   let tokenCalls = 0;
-  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEPLAYER_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
+  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEJUKE_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
   const s = createApp({ cfg, tokenStore: {} as TokenStore, getAccessToken: async (): Promise<string> => { tokenCalls++; return TOK; } }).listen(0, "127.0.0.1");
   cleanups.push(() => new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); })); await once(s, "listening");
   const base = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;

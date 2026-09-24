@@ -44,7 +44,7 @@ test("R2 cache policy: no-store on /api/* + /healthz, private,no-store on /api/f
     const res = await fetch(`${base}${p}`);
     assert.equal(res.headers.get("cache-control"), "no-store", `${p} is JSON-list scope, not the proxy path`);
   }
-  for (const p of ["/", "/app.css", "/driveplayer.js", "/plyr.svg"]) {
+  for (const p of ["/", "/app.css", "/drivejuke.js", "/plyr.svg"]) {
     const res = await fetch(`${base}${p}`);
     assert.equal(res.headers.get("cache-control"), null, `${p} must not receive a Cache-Control policy (express.static defaults)`);
   }

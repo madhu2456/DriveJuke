@@ -21,7 +21,7 @@ const REDIRECT_URI = "http://localhost:3000/api/auth/callback"; // m14 (PORT=300
 const EMAIL = "decoded.user@example.test"; // exists ONLY inside the mocked id_token payload (H-08 decode proof)
 const SUB = "sub-123";
 function env(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return { PATH: process.env.PATH, HOME: process.env.HOME, DP_SESSION_KEY: KEY.toString("base64"), DRIVEPLAYER_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_CLIENT_ID: "cid", GOOGLE_CLIENT_SECRET: "csec", GOOGLE_API_BASE: TOKEN_ORIGIN, ...overrides };
+  return { PATH: process.env.PATH, HOME: process.env.HOME, DP_SESSION_KEY: KEY.toString("base64"), DRIVEJUKE_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_CLIENT_ID: "cid", GOOGLE_CLIENT_SECRET: "csec", GOOGLE_API_BASE: TOKEN_ORIGIN, ...overrides };
 }
 const idToken = (sub: string, email: string): string => `e30.${Buffer.from(JSON.stringify({ sub, email })).toString("base64url")}.sig`;
 const goodBody = (): string => JSON.stringify({ access_token: "ya29.t", refresh_token: "rt-t", expires_in: 3600, id_token: idToken(SUB, EMAIL) });

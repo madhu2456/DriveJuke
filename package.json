@@ -1,5 +1,5 @@
 {
-  "name": "driveplayer",
+  "name": "drivejuke",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.18" },

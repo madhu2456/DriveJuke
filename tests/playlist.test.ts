@@ -47,7 +47,7 @@
 //   DECLINED — zero seam invention. "Ignore-after-destroy" is already behavioral at the player boundary (T9
 //   Pin B unbinds listeners at destroy) — cross-referenced here, never duplicated. The plyr.css import pin
 //   below is ALSO why this file must never import main.ts. GREEN COLLISION FLAG: tests/shell.test.ts:73
-//   asserts /DrivePlayer boot/ in main.ts while n5 removes its console.log — green must keep a "DrivePlayer
+//   asserts /DriveJuke boot/ in main.ts while n5 removes its console.log — green must keep a "DriveJuke
 //   boot" token (e.g. a comment) or shell.test needs an orchestrator ruling; shell.test:80 forbids @import in
 //   app.css ⇒ plyr.css MUST arrive via the main.ts import pinned below, never via CSS. "dp:resume" = the
 //   DB-3 resume-key PREFIX (full key dp:resume:<fileId> — keyFor is file-id-keyed); keyFor O(1) = contract
@@ -218,7 +218,7 @@ test("n5 + ui-ux T8 deferred carry (plan 429 + 431) source pins: repo-wide zero 
   const main = readMain(); // ≥50-char guard = non-vacuity for the doesNotMatch
   const hits = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).filter((f) => /console\.(log|debug)|debugger/.test(readFileSync(f, "utf8")));
   assert.deepEqual(hits, [], "plan-429 EXACT grep over ALL of src/ — RED today: src/main.ts's stub console.log is listed here");
-  assert.match(main, /import\s+["']plyr\/dist\/plyr\.css["']/, "ui-ux T8 carry: main.ts imports the LOCAL plyr CSS (bundled to /driveplayer.css) — RED: the T6 stub lacks it");
+  assert.match(main, /import\s+["']plyr\/dist\/plyr\.css["']/, "ui-ux T8 carry: main.ts imports the LOCAL plyr CSS (bundled to /drivejuke.css) — RED: the T6 stub lacks it");
   assert.ok(!/import\s+["']https?:/.test(main), "every main.ts import is a LOCAL bare path, never a URL module (C-11/no-CDN) — and the CSS import is WHY this file must never import main.ts");
 });
 

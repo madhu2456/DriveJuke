@@ -39,7 +39,7 @@ after(async () => {
 afterEach(async () => { up = failLoud; reqs.length = 0; while (cleanups.length) await cleanups.pop()!(); });
 
 async function startApp(): Promise<{ base: string; cookie: string }> {
-  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEPLAYER_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
+  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEJUKE_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
   const deps = { cfg, tokenStore: {} as TokenStore, getAccessToken: async (): Promise<string> => TOK };
   const s = createApp(deps).listen(0, "127.0.0.1");
   cleanups.push(() => new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); }));

@@ -92,10 +92,10 @@ test("C-10 fixtures (authored): https:// in src/*.ts => 1; w3.org xmlns => 0; no
   }
 });
 
-test("C-10 fixtures (dist): URL literals in driveplayer.js PASS (C-11); url(https://) css => 1; <script>/<link rel=stylesheet> http injection => 1", () => {
+test("C-10 fixtures (dist): URL literals in drivejuke.js PASS (C-11); url(https://) css => 1; <script>/<link rel=stylesheet> http injection => 1", () => {
   rmSync(DIST, { recursive: true, force: true }); mkdirSync(DIST, { recursive: true });
   try {
-    const js = join(DIST, "driveplayer.js");
+    const js = join(DIST, "drivejuke.js");
     writeFileSync(js, 'var a="https://cdn.plyr.io/3.7.8/js/plyr.svg",b="https://www.youtube.com/watch?v=x";\n');
     assert.equal(run("cdnGate.mjs").status, 0, "C-11: bundled URL literals by design must NOT trip the gate");
     writeFileSync(join(DIST, "extra.css"), ".x{background:url(https://cdn.example/i.png)}\n");

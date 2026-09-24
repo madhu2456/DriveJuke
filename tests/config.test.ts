@@ -7,7 +7,7 @@ const KEY = Buffer.alloc(32, 7).toString("base64");
 function env(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return {
     DP_SESSION_KEY: KEY,
-    DRIVEPLAYER_TOKEN_KEY: KEY,
+    DRIVEJUKE_TOKEN_KEY: KEY,
     PORT: "3000",
     GOOGLE_CLIENT_ID: "client-id",
     GOOGLE_CLIENT_SECRET: "client-secret",
@@ -16,7 +16,7 @@ function env(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 }
 
 test("missing DP_SESSION_KEY throws", () => {
-  assert.throws(() => loadConfig({ DRIVEPLAYER_TOKEN_KEY: KEY }), /DP_SESSION_KEY/);
+  assert.throws(() => loadConfig({ DRIVEJUKE_TOKEN_KEY: KEY }), /DP_SESSION_KEY/);
 });
 
 test("bad DP_SESSION_KEY (16 decoded bytes) throws", () => {
