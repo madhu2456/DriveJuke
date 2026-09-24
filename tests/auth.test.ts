@@ -31,6 +31,7 @@ const get = (base: string, p = "", headers: Record<string, string> = {}): Promis
 const setCookieOf = (r: Response, n: string): string | undefined => r.headers.getSetCookie().find((c) => c.startsWith(`${n}=`));
 function cookiePair(r: Response, n: string): string { const c = setCookieOf(r, n); assert.ok(c, `response must set ${n}`); return c.slice(0, c.indexOf(";")); }
 const cookieVal = (r: Response, n: string): string => cookiePair(r, n).slice(n.length + 1);
+const attrsOf = (c: string): string[] => c.split(";").slice(1).map((t) => t.trim().split("=")[0].toLowerCase()); // Set-Cookie attribute names, lowercased
 
 const saves: Array<{ sub: string }> = []; // NEW-03(a) save-spy call log
 const saved: Array<{ sub: string; refresh_token: string }> = []; // F-1 save-payload spy (existing `saves` assertion untouched)
@@ -38,9 +39,9 @@ const hits: Array<{ body: string }> = []; // captured token-exchange POST bodies
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); setGlobalDispatcher(new Agent()); });
 
-async function startApp(reply: { status?: number; body?: string } = {}, opts: { storedRefresh?: string | null } = {}): Promise<string> {
+async function startApp(reply: { status?: number; body?: string } = {}, opts: { storedRefresh?: string | null; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   saves.length = 0; hits.length = 0; saved.length = 0;
-  const cfg = loadConfig(env());
+  const cfg = loadConfig(env(opts.env ?? {})); // T12-D2 seam: per-test env override (PUBLIC_ORIGIN)
   const tokenStore = {
     save: async (sub: string, t?: { refresh_token?: string }) => { saves.push({ sub }); saved.push({ sub, refresh_token: t?.refresh_token ?? "" }); },
     clear: async (): Promise<void> => {},
@@ -284,4 +285,44 @@ test("F-4: dp_state present but dp_pkce missing/empty → 400 before the exchang
     assert.equal(setCookieOf(r, "dp_session"), undefined, "no session without a PKCE verifier");
   }
   assert.equal(hits.length, 0, "hits must stay 0: never POST an empty code_verifier (client_secret stays home)");
+});
+
+// --- T12-D2 RED: PUBLIC_ORIGIN redirectUri derivation + config-gated Secure cookies ---
+test("T12-D2: PUBLIC_ORIGIN https ⇒ authorize redirect_uri derives from origin (not hardcoded localhost)", async () => {
+  const base = await startApp({}, { env: { PUBLIC_ORIGIN: "https://drivejuke.test" } });
+  const { r } = await login(base);
+  const u = new URL(String(r.headers.get("location")));
+  assert.equal(u.searchParams.get("redirect_uri"), "https://drivejuke.test/api/auth/callback", "R1: redirect_uri must derive from PUBLIC_ORIGIN");
+  assert.notEqual(u.searchParams.get("redirect_uri"), REDIRECT_URI, "R1: must not remain the hardcoded localhost default");
+});
+
+test("T12-D2: PUBLIC_ORIGIN https ⇒ dp_state/dp_pkce login cookies carry Secure", async () => {
+  const base = await startApp({}, { env: { PUBLIC_ORIGIN: "https://drivejuke.test" } });
+  const { r } = await login(base);
+  for (const name of ["dp_state", "dp_pkce"] as const) {
+    const c = setCookieOf(r, name);
+    assert.ok(c, `prod env must set ${name}`);
+    assert.ok(attrsOf(c).includes("secure"), `R2: ${name} Set-Cookie must carry Secure when PUBLIC_ORIGIN is set`);
+  }
+});
+
+test("T12-D2: PUBLIC_ORIGIN https ⇒ dp_session on callback success carries Secure", async () => {
+  const base = await startApp({}, { env: { PUBLIC_ORIGIN: "https://drivejuke.test" } });
+  const l = await login(base);
+  const cb = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  assert.equal(cb.status, 302, "prod-env callback must still establish the session");
+  const sc = setCookieOf(cb, "dp_session");
+  assert.ok(sc, "callback success must set dp_session");
+  assert.ok(attrsOf(sc).includes("secure"), "R2: dp_session Set-Cookie must carry Secure when PUBLIC_ORIGIN is set");
+});
+
+test("T12-D2 guard: PUBLIC_ORIGIN unset ⇒ localhost redirectUri and non-Secure dp_session unchanged", async () => {
+  const base = await startApp();
+  const l = await login(base);
+  const u = new URL(String(l.r.headers.get("location")));
+  assert.equal(u.searchParams.get("redirect_uri"), REDIRECT_URI, "R4 guard: dev redirectUri stays http://localhost:3000/api/auth/callback");
+  const cb = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  const sc = setCookieOf(cb, "dp_session");
+  assert.ok(sc, "dev profile still issues dp_session");
+  assert.ok(!attrsOf(sc).includes("secure"), "R4 guard: dp_session stays non-Secure when PUBLIC_ORIGIN is unset");
 });

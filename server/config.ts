@@ -8,6 +8,8 @@ export interface AppConfig {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
+  publicOrigin: string; // T12-D2: normalized PUBLIC_ORIGIN ("" = dev/unset)
+  secureCookies: boolean; // T12-D2: true iff PUBLIC_ORIGIN set (https-only, fail-closed)
   googleApiBase: string;
   googleTokenUrl: string;
   bundleGateBytes: number;
@@ -38,13 +40,20 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   const googleTokenUrl = googleApiBase === "https://www.googleapis.com"
     ? "https://oauth2.googleapis.com/token"
     : `${googleApiBase}/oauth2/token`;
+  const publicOrigin = (env.PUBLIC_ORIGIN || "").replace(/\/+$/, ""); // NEW-4 `||` empty-guard idiom; trailing slashes stripped before join
+  if (publicOrigin !== "" && !publicOrigin.startsWith("https://")) {
+    throw new Error("PUBLIC_ORIGIN must start with https:// (or be unset for localhost dev)");
+  }
+  const secureCookies = publicOrigin.startsWith("https://");
   return {
     port,
     tokenKey,
     sessionKey,
     clientId: env.GOOGLE_CLIENT_ID || "",
     clientSecret: env.GOOGLE_CLIENT_SECRET || "",
-    redirectUri: `http://localhost:${port}/api/auth/callback`,
+    publicOrigin,
+    secureCookies,
+    redirectUri: publicOrigin ? `${publicOrigin}/api/auth/callback` : `http://localhost:${port}/api/auth/callback`, // default = byte-identical to old when unset
     googleApiBase,
     googleTokenUrl,
     bundleGateBytes: Number(env.BUNDLE_GATE_BYTES || 153600),

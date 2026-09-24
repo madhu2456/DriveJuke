@@ -7,13 +7,17 @@ import { readCookie, requireAuth } from "../middleware/requireAuth.ts";
 import { signSession } from "../session.ts";
 import type { TokenPair, TokenStore } from "../tokenStore.ts";
 
-const FLAGS = { httpOnly: true, sameSite: "lax", path: "/" } as const; // M-03/ADV-1: no Domain, no Secure (n4 revisit trigger: docs/setup.md)
+// M-03/ADV-1: no Domain; Secure config-gated by PUBLIC_ORIGIN (T12-D2; n4 revisit trigger: docs/setup.md)
+export interface CookieFlags { httpOnly: true; sameSite: "lax"; path: "/"; secure: boolean }
+export function cookieFlags(cfg: AppConfig): CookieFlags {
+  return { httpOnly: true, sameSite: "lax", path: "/", secure: cfg.secureCookies };
+}
 const log = createLogger(); // single M-06 logger — F-1(c) degraded-path warn (login_no_refresh_token)
 
 /** C-12: ONE helper clears BOTH OAuth cookies; success, mismatch, error, and logout all route through it. */
-export function clearOAuthCookies(res: ExpressResponse): void {
-  res.clearCookie("dp_state", { path: "/" });
-  res.clearCookie("dp_pkce", { path: "/" });
+export function clearOAuthCookies(res: ExpressResponse, flags?: CookieFlags): void {
+  res.clearCookie("dp_state", flags);
+  res.clearCookie("dp_pkce", flags);
 }
 
 /** H-08 decode: id_token payload = base64url JSON, no JWT library. N-C14: signature verification is skipped deliberately (TLS straight from the default Google endpoint) — revisit triggers: docs/setup.md. */
@@ -29,6 +33,7 @@ function decodeClaims(idToken: string): { sub?: string; email?: string } | null 
 export function createAuthRouter(deps: { cfg: AppConfig; tokenStore: TokenStore }): Router {
   const { cfg, tokenStore } = deps;
   const router = Router();
+  const FLAGS = cookieFlags(cfg); // T12-D2: per-config flags — Secure iff PUBLIC_ORIGIN set; consumed by all 3 set-sites + every clear below
 
   // B-02: random state + PKCE verifier issued as HttpOnly/SameSite=Lax cookies (M-03), then 302 to the authorize URL.
   router.get("/api/auth/login", (_req, res) => {
@@ -52,17 +57,17 @@ export function createAuthRouter(deps: { cfg: AppConfig; tokenStore: TokenStore 
   router.get("/api/auth/callback", async (req, res) => {
     const given = Buffer.from(typeof req.query.state === "string" ? req.query.state : "");
     const expected = Buffer.from(readCookie(req.headers.cookie, "dp_state"));
-    if (given.length === 0 || given.length !== expected.length || !timingSafeEqual(given, expected)) { clearOAuthCookies(res); res.status(400).send("STATE_MISMATCH"); return; }
+    if (given.length === 0 || given.length !== expected.length || !timingSafeEqual(given, expected)) { clearOAuthCookies(res, FLAGS); res.status(400).send("STATE_MISMATCH"); return; }
     // Call site #2 of four (B-03): direct cfg.googleTokenUrl — server/googleUrls.ts does not exist before T3.
     // F-4: dp_state present but dp_pkce absent/empty → short-circuit 400 BEFORE the exchange (never POST an empty code_verifier; never leak client_secret needlessly).
     const verifier = readCookie(req.headers.cookie, "dp_pkce");
-    if (!verifier) { clearOAuthCookies(res); res.status(400).json({ error: "PKCE_REQUIRED" }); return; }
+    if (!verifier) { clearOAuthCookies(res, FLAGS); res.status(400).json({ error: "PKCE_REQUIRED" }); return; }
     const body = new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, grant_type: "authorization_code", code: typeof req.query.code === "string" ? req.query.code : "", code_verifier: verifier, redirect_uri: cfg.redirectUri });
     const upstream = await fetch(cfg.googleTokenUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body }).catch(() => null);
     const parsed = upstream ? ((await upstream.json().catch(() => null)) as { access_token?: string; refresh_token?: string; expires_in?: number; id_token?: string } | null) : null;
     const claims = parsed?.id_token ? decodeClaims(parsed.id_token) : null;
     // NEW-03(a) validate-before-save: ok status AND id_token AND extracted sub precede save (sub lives in id_token ⇒ proof-of-order); non-2xx/5xx/missing id_token ⇒ graceful 401-class abort: ZERO saves, no dp_session, no 302, no crash.
-    if (!upstream?.ok || !parsed?.access_token || !claims?.sub) { clearOAuthCookies(res); res.status(401).json({ error: "TOKEN_EXCHANGE_FAILED" }); return; }
+    if (!upstream?.ok || !parsed?.access_token || !claims?.sub) { clearOAuthCookies(res, FLAGS); res.status(401).json({ error: "TOKEN_EXCHANGE_FAILED" }); return; }
     const expires_in = parsed.expires_in ?? 3600;
     // F-1(b): Google omits refresh_token on repeat logins — reuse the stored grant for this sub before falling back.
     let refresh_token = parsed.refresh_token ?? "";
@@ -72,13 +77,13 @@ export function createAuthRouter(deps: { cfg: AppConfig; tokenStore: TokenStore 
     const pair: TokenPair = { access_token: parsed.access_token, refresh_token, expires_in, expires_at: Math.floor(Date.now() / 1000) + expires_in };
     await tokenStore.save(claims.sub, pair);
     res.cookie("dp_session", signSession({ email: claims.email ?? "", exp: Math.floor(Date.now() / 1000) + 604800 }, cfg.sessionKey), { ...FLAGS, maxAge: 604800 * 1000 }); // TTL = Max-Age = Testing-mode refresh cadence
-    clearOAuthCookies(res);
+    clearOAuthCookies(res, FLAGS);
     res.redirect(302, "/"); // N-03: fixed literal "/" — ?next ignored (open-redirect guard)
   });
 
   router.get("/api/auth/me", requireAuth, (_req, res) => { res.json({ email: (res.locals.session as { email: string }).email }); });
 
-  router.get("/api/auth/logout", (_req, res) => { res.clearCookie("dp_session", { path: "/" }); clearOAuthCookies(res); res.status(204).end(); });
+  router.get("/api/auth/logout", (_req, res) => { res.clearCookie("dp_session", FLAGS); clearOAuthCookies(res, FLAGS); res.status(204).end(); });
 
   return router;
 }

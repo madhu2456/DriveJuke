@@ -45,3 +45,17 @@ test("googleTokenUrl: non-default base maps to base/oauth2/token", () => {
   const cfg = loadConfig(env({ GOOGLE_API_BASE: "http://127.0.0.1:9" }));
   assert.equal(cfg.googleTokenUrl, "http://127.0.0.1:9/oauth2/token");
 });
+
+// --- T12-D2 RED: PUBLIC_ORIGIN → redirectUri derivation + fail-closed validation ---
+test("T12-D2: PUBLIC_ORIGIN https ⇒ redirectUri from origin + secureCookies true", () => {
+  const cfg = loadConfig(env({ PUBLIC_ORIGIN: "https://drivejuke.madhudadi.in/" }));
+  const bare = loadConfig(env({ PUBLIC_ORIGIN: "https://drivejuke.madhudadi.in" }));
+  assert.equal(cfg.redirectUri, "https://drivejuke.madhudadi.in/api/auth/callback"); // RED: hardcoded localhost today
+  assert.equal(bare.redirectUri, cfg.redirectUri, "trailing slash stripped before join (no //api join bug)"); // RED: PUBLIC_ORIGIN ignored today
+  assert.equal(cfg.secureCookies, true); // RED: field does not exist yet (undefined)
+});
+
+test("T12-D2: non-https or schemeless PUBLIC_ORIGIN throws (fail-closed)", () => {
+  assert.throws(() => loadConfig(env({ PUBLIC_ORIGIN: "http://insecure.example" })), /PUBLIC_ORIGIN/, "http:// must be rejected, never silently accepted"); // RED: ignored today
+  assert.throws(() => loadConfig(env({ PUBLIC_ORIGIN: "drivejuke.madhudadi.in" })), /PUBLIC_ORIGIN/, "schemeless value must be rejected (must start with https://)"); // RED: ignored today
+});

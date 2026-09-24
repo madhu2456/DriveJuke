@@ -41,11 +41,11 @@
 - Loop-4 reviewer majors are disambiguated: **RV-M1** = `undici@7.29.1` exact pin; **RV-M2** = `server/googleUrls.ts` T3/T4 ownership.
 
 ## Session cookies & refresh cadence (NEW-03(b), T1)
-- Consolidated cookie flags — `dp_session`: HttpOnly, SameSite=Lax, Path=/, no Domain, Secure=false (over http://localhost), Max-Age=604800; `dp_state`/`dp_pkce`: HttpOnly, SameSite=Lax, Path=/, Max-Age=600.
+- Consolidated cookie flags — `dp_session`: HttpOnly, SameSite=Lax, Path=/, no Domain, Secure=config-gated by `PUBLIC_ORIGIN` (set ⇒ Secure; unset ⇒ omitted over http://localhost), Max-Age=604800; `dp_state`/`dp_pkce`: HttpOnly, SameSite=Lax, Path=/, Max-Age=600, Secure likewise config-gated.
 - Google Testing-mode refresh tokens expire after ~7 days — coincident with `dp_session`'s 604800 s (7-day) Max-Age, so the refresh-token expiry and session cadence align: expect a re-login about weekly while in Testing mode.
 
 ## OAuth cookies, id_token trust & personal data (T2)
-- No `Secure` flag on `dp_session`/`dp_state`/`dp_pkce` (n4): v1 serves plain `http://localhost`, where browsers reject `Secure` cookies. **Revisit trigger:** serve over TLS / behind a reverse proxy ⇒ add `Secure` (and HSTS) to all three cookies and re-run the T2 cookie-flag assertions.
+- `Secure` on `dp_session`/`dp_state`/`dp_pkce` is config-gated (T12-D2): set on all three when `PUBLIC_ORIGIN` is an https origin (public deployment), omitted in localhost dev where browsers reject `Secure` cookies. **Revisit trigger:** EXECUTED by `PUBLIC_ORIGIN` at T12-D2 (HSTS/edge remains the reverse proxy's job; full localhost-vs-public duality wording at D5).
 - Browse-origin cross-ref (C-01 / §1.13): the `dp_state` oracle is host-scoped — browse `http://localhost:3000` (≡ `redirectUri` host, see **Browse origin** above); a `127.0.0.1` address bar drops `dp_state` on Google's redirect ⇒ `STATE_MISMATCH`; the bind stays `127.0.0.1`.
 - `id_token` signature verification is deliberately skipped (N-C14): the token response arrives directly over TLS from the (default) Google token endpoint. **Revisit trigger:** any production configuration where `googleTokenUrl` is non-default (proxy/MITM surface) ⇒ add signature verification. Nonce is absent by design: authorization-code + PKCE + single-use code + `state` over direct TLS closes replay — add nonce validation if an `id_token` is ever consumed across a trust boundary or a non-code flow is introduced.
 - Personal data (dpdp gate): the email decoded from `id_token` exists only inside the signed `dp_session` payload (7-day Max-Age) — never logged (M-06 redact list), never written to `.data/`; it is exposed solely to the session owner via `GET /api/auth/me` and disappears on logout or session expiry.
