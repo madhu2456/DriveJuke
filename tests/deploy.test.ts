@@ -60,3 +60,39 @@ test("D4a workflow invariants (2/2): sudo -n, bootstrap, healthz, build->gates->
   const ips = flow.match(/\b\d+\.\d+\.\d+\.\d+\b/g) ?? [];
   assert.ok(ips.every((ip) => ip === "127.0.0.1"), `only loopback healthz IP permitted in workflow, found: ${ips}`);
 });
+
+const doc = readFileSync(join(ROOT, "docs/deploy.md"), "utf8");
+const SUDOERS = "madhu ALL=(root) NOPASSWD: /usr/bin/systemctl restart drivejuke, /usr/bin/systemctl reload nginx";
+
+test("D4b anchors: docs/deploy.md carries every D4b Symbol-Signature literal", () => {
+  for (const lit of ["152.53.254.183", "/etc/nginx/sites-available/drivejuke.madhudadi.in", "client_max_body_size 1m", "limit_req zone=authlimit", "proxy_buffering off", "Full (strict)", "v24.14.1", "Restart=on-failure", "NODE_ENV=production", "mode 600", "PORT=3003", "PUBLIC_ORIGIN=https://drivejuke.madhudadi.in", "OWNER_EMAIL", "BUNDLE_GATE_BYTES=153600", "https://drivejuke.madhudadi.in/api/auth/callback", "nginx -t", "systemd-analyze verify", "/?auth_error=forbidden", "access restricted — invite-only", "redirect_uri=[^&]*", "copy-model", "planner amendment", "curl --resolve", "SSH_PRIVATE_KEY", "workflow_dispatch", "git init", "https://github.com/madhu2456/DriveJuke.git", "NOPASSWD", "/etc/sudoers.d/drivejuke", "visudo -cf", "sudo -n", "fingerprint", "npm ci", "npm run build", "npm run gate:bundle", "npm run gate:cdn", "USER-EXECUTED"]) assert.ok(doc.includes(lit), `deploy.md missing: ${lit}`);
+});
+
+test("D4b structure: Gate 0 = 21 numbered points, 9 ops items in order, npm chain order, NO --watch only", () => {
+  const g0 = doc.slice(doc.indexOf("## Gate 0"), doc.indexOf("## 1..9"));
+  assert.equal((g0.match(/^\d+\. /gm) ?? []).length, 21, "Gate 0 carries all 21 numbered points");
+  const ops = doc.slice(doc.indexOf("## 1..9"), doc.indexOf("## Environment inventory"));
+  let prev = -1;
+  for (const m of ["**DNS:**", "**vhost:**", "**TLS:**", "**systemd:**", "**env file:**", "**app prerequisites:**", "**validation gate:**", "**deploy flow:**", "**build/bootstrap:**"]) {
+    const i = ops.indexOf(m);
+    assert.ok(i > prev, `ops item missing or out of order: ${m}`);
+    prev = i;
+  }
+  assert.ok(doc.indexOf("npm ci") < doc.indexOf("npm run build") && doc.indexOf("npm run build") < doc.indexOf("npm run gate:bundle") && doc.indexOf("npm run gate:bundle") < doc.indexOf("npm run gate:cdn"), "literal sequence npm ci -> npm run build -> npm run gate:bundle -> npm run gate:cdn");
+  for (const line of doc.split("\n")) if (line.includes("--watch")) assert.ok(line.includes("NO `--watch`"), `--watch outside a NO-prohibition: ${line}`);
+});
+
+test("D4b DoD: secret sweep 0, silent-boot-green cites, staging warning, boxed F2 warning", () => {
+  assert.equal((doc.match(/(DP_SESSION_KEY|DRIVEJUKE_TOKEN_KEY|GOOGLE_CLIENT_SECRET)=[A-Za-z0-9+/]/g) ?? []).length, 0, "secret sweep: no key=value material in runbook");
+  assert.ok(doc.includes("static.ts:13-15") && doc.includes("healthz.ts:7") && doc.includes("gates are the health signal"), "silent-boot-green failure mode documented (static.ts:13-15 / healthz.ts:7 / gates are the health signal)");
+  assert.ok(doc.includes("NO `.gitignore`") && doc.includes("explicit-path staging is mandatory"), "staging-discipline / no-.gitignore warning present");
+  const edge = doc.slice(doc.indexOf("## Edge/TLS notes"));
+  assert.ok(edge.includes("Flexible") && edge.includes("infinite"), "boxed Flexible-loop warning co-occurs in the Edge/TLS section");
+});
+
+test("D4b cross-artifact: exact sudoers rule, first-deploy clone commands, healthz parity, secret names by name only", () => {
+  assert.ok(doc.includes(SUDOERS), "Gate 0 item 21: exact scoped NOPASSWD rule");
+  assert.ok(doc.includes("git remote add origin https://github.com/madhu2456/DriveJuke.git") && doc.includes("git checkout -B main origin/main"), "first-deploy clone/bootstrap commands present");
+  assert.ok(doc.includes("http://127.0.0.1:3003/healthz") && flow.includes("http://127.0.0.1:3003/healthz"), "healthz path runbook <-> workflow parity (app route GET /healthz)");
+  for (const s of ["SSH_PRIVATE_KEY", "SERVER_HOST", "SERVER_USER"]) assert.ok(doc.includes(s), `secret name missing: ${s}`);
+});
