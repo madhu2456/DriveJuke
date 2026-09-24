@@ -48,8 +48,8 @@ test("googleTokenUrl: non-default base maps to base/oauth2/token", () => {
 
 // --- T12-D2 RED: PUBLIC_ORIGIN → redirectUri derivation + fail-closed validation ---
 test("T12-D2: PUBLIC_ORIGIN https ⇒ redirectUri from origin + secureCookies true", () => {
-  const cfg = loadConfig(env({ PUBLIC_ORIGIN: "https://drivejuke.madhudadi.in/" }));
-  const bare = loadConfig(env({ PUBLIC_ORIGIN: "https://drivejuke.madhudadi.in" }));
+  const cfg = loadConfig(env({ PUBLIC_ORIGIN: "https://drivejuke.madhudadi.in/", OWNER_EMAIL: "owner@example.test" }));
+  const bare = loadConfig(env({ PUBLIC_ORIGIN: "https://drivejuke.madhudadi.in", OWNER_EMAIL: "owner@example.test" }));
   assert.equal(cfg.redirectUri, "https://drivejuke.madhudadi.in/api/auth/callback"); // RED: hardcoded localhost today
   assert.equal(bare.redirectUri, cfg.redirectUri, "trailing slash stripped before join (no //api join bug)"); // RED: PUBLIC_ORIGIN ignored today
   assert.equal(cfg.secureCookies, true); // RED: field does not exist yet (undefined)
@@ -58,4 +58,20 @@ test("T12-D2: PUBLIC_ORIGIN https ⇒ redirectUri from origin + secureCookies tr
 test("T12-D2: non-https or schemeless PUBLIC_ORIGIN throws (fail-closed)", () => {
   assert.throws(() => loadConfig(env({ PUBLIC_ORIGIN: "http://insecure.example" })), /PUBLIC_ORIGIN/, "http:// must be rejected, never silently accepted"); // RED: ignored today
   assert.throws(() => loadConfig(env({ PUBLIC_ORIGIN: "drivejuke.madhudadi.in" })), /PUBLIC_ORIGIN/, "schemeless value must be rejected (must start with https://)"); // RED: ignored today
+});
+
+test("T12-D3: PUBLIC_ORIGIN without OWNER_EMAIL throws (fail-closed prod pairing)", () => {
+  assert.throws(() => loadConfig(env({ PUBLIC_ORIGIN: "https://drivejuke.madhudadi.in" })), /OWNER_EMAIL/, "R1/DoD: prod cannot boot without the allowlist key (today: no throw)");
+  assert.throws(() => loadConfig(env({ PUBLIC_ORIGIN: "https://drivejuke.madhudadi.in", OWNER_EMAIL: "" })), /OWNER_EMAIL/, "R1/fail-closed: empty OWNER_EMAIL must NOT slip past the pairing — no silent allow-everyone in prod");
+});
+
+test("T12-D3: OWNER_EMAIL parsed+trimmed; dev mode without it still loads (allowlist inactive)", () => {
+  assert.equal(loadConfig(env({ OWNER_EMAIL: "me@example.test" })).ownerEmail, "me@example.test", "R2: ownerEmail lands on AppConfig (today: undefined)");
+  assert.equal(loadConfig(env({ OWNER_EMAIL: "  me@example.test  " })).ownerEmail, "me@example.test", "M-7(i): paste-whitespace trimmed at parse only (downstream match stays verbatim-case)");
+  assert.equal(loadConfig(env()).ownerEmail, "", "dev/unset ⇒ '' sentinel = allowlist inactive, never undefined");
+});
+
+test("T12-D3 (F1-LOW): PUBLIC_ORIGIN must be a BARE https origin — userinfo, path, query, hash, non-canonical origin rejected", () => {
+  for (const bad of ["https://user@drivejuke.test", "https://drivejuke.test/extra", "https://drivejuke.test?x=1", "https://drivejuke.test#frag", "https://DRIVEJUKE.test"]) assert.throws(() => loadConfig(env({ PUBLIC_ORIGIN: bad })), /PUBLIC_ORIGIN/, `${bad} must fail the new URL() origin check (today: startsWith("https://") accepts it)`);
+  assert.equal(loadConfig(env({ PUBLIC_ORIGIN: "https://drivejuke.test", OWNER_EMAIL: "owner@example.test" })).redirectUri, "https://drivejuke.test/api/auth/callback", "guard: canonical bare origin still accepted");
 });

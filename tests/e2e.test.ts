@@ -115,6 +115,8 @@ before(async () => {
       DRIVEJUKE_TOKEN_KEY: KEY,
       GOOGLE_CLIENT_ID: "e2e-client-id",
       GOOGLE_CLIENT_SECRET: "e2e-client-secret",
+      // B.4 #7 (D3): matches scripts/mockGoogle.mjs id_token email ⇒ allowlist ACTIVE on e2e happy path
+      OWNER_EMAIL: "e2e@localhost.test",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

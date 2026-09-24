@@ -16,6 +16,10 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   const raw = readCookie(req.headers.cookie, "dp_session");
   const session = key && raw ? verifySession(raw, key) : null;
   if (!session || typeof session.exp !== "number" || session.exp <= Math.floor(Date.now() / 1000)) { res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
+  const owner = req.app.get("ownerEmail") as string | undefined;
+  if (owner !== "" && session.email !== owner) { // F5: NO `owner !== undefined` guard — a MISSING registry key ⇒ undefined ⇒ 403-for-all = fail-CLOSED (mirrors sessionKey's fail-closed read)
+    res.status(403).json({ error: "FORBIDDEN" }); return;
+  }
   res.locals.session = session;
   next();
 }

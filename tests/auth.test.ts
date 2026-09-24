@@ -195,7 +195,7 @@ test("C-12 logout clears dp_state/dp_pkce/dp_session; clearOAuthCookies clears e
   assertCleared(r, "dp_pkce");
   assertCleared(r, "dp_session");
   const cleared: string[] = [];
-  clearOAuthCookies({ clearCookie: (n: string) => { cleared.push(n); } } as unknown as ExpressResponse);
+  clearOAuthCookies({ clearCookie: (n: string) => { cleared.push(n); } } as unknown as ExpressResponse, { httpOnly: true, sameSite: "lax", path: "/", secure: false }); // B.4#6: flags arg pre-adapted (D3 F2-LOW tightens the param to required)
   assert.deepEqual(cleared.slice().sort(), ["dp_pkce", "dp_state"], "helper must clear BOTH OAuth cookies (dp_pkce was never cleared in v2)");
   assert.equal(cleared.length, 2, "helper touches no other cookies");
 });
@@ -289,7 +289,7 @@ test("F-4: dp_state present but dp_pkce missing/empty → 400 before the exchang
 
 // --- T12-D2 RED: PUBLIC_ORIGIN redirectUri derivation + config-gated Secure cookies ---
 test("T12-D2: PUBLIC_ORIGIN https ⇒ authorize redirect_uri derives from origin (not hardcoded localhost)", async () => {
-  const base = await startApp({}, { env: { PUBLIC_ORIGIN: "https://drivejuke.test" } });
+  const base = await startApp({}, { env: { PUBLIC_ORIGIN: "https://drivejuke.test", OWNER_EMAIL: "owner@example.test" } });
   const { r } = await login(base);
   const u = new URL(String(r.headers.get("location")));
   assert.equal(u.searchParams.get("redirect_uri"), "https://drivejuke.test/api/auth/callback", "R1: redirect_uri must derive from PUBLIC_ORIGIN");
@@ -297,7 +297,7 @@ test("T12-D2: PUBLIC_ORIGIN https ⇒ authorize redirect_uri derives from origin
 });
 
 test("T12-D2: PUBLIC_ORIGIN https ⇒ dp_state/dp_pkce login cookies carry Secure", async () => {
-  const base = await startApp({}, { env: { PUBLIC_ORIGIN: "https://drivejuke.test" } });
+  const base = await startApp({}, { env: { PUBLIC_ORIGIN: "https://drivejuke.test", OWNER_EMAIL: "owner@example.test" } });
   const { r } = await login(base);
   for (const name of ["dp_state", "dp_pkce"] as const) {
     const c = setCookieOf(r, name);
@@ -307,7 +307,7 @@ test("T12-D2: PUBLIC_ORIGIN https ⇒ dp_state/dp_pkce login cookies carry Secur
 });
 
 test("T12-D2: PUBLIC_ORIGIN https ⇒ dp_session on callback success carries Secure", async () => {
-  const base = await startApp({}, { env: { PUBLIC_ORIGIN: "https://drivejuke.test" } });
+  const base = await startApp({}, { env: { PUBLIC_ORIGIN: "https://drivejuke.test", OWNER_EMAIL: "decoded.user@example.test" } });
   const l = await login(base);
   const cb = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
   assert.equal(cb.status, 302, "prod-env callback must still establish the session");
@@ -325,4 +325,38 @@ test("T12-D2 guard: PUBLIC_ORIGIN unset ⇒ localhost redirectUri and non-Secure
   const sc = setCookieOf(cb, "dp_session");
   assert.ok(sc, "dev profile still issues dp_session");
   assert.ok(!attrsOf(sc).includes("secure"), "R4 guard: dp_session stays non-Secure when PUBLIC_ORIGIN is unset");
+});
+
+test("T12-D3: non-owner completes OAuth ⇒ 302 to FIXED LITERAL /?auth_error=forbidden, ZERO token saves, no dp_session, OAuth cookies cleared", async () => {
+  const base = await startApp({}, { env: { OWNER_EMAIL: "owner@example.test" } }); const l = await login(base);
+  const r = await get(base, `/api/auth/callback?state=${l.state}&code=c1`, { cookie: l.cookie });
+  assert.equal(r.status, 302, "green-path invariant: non-owner still gets a 302 (RED drivers are Location + save-count)");
+  assert.equal(r.headers.get("location"), "/?auth_error=forbidden", "R4/F1(i): FIXED LITERAL target — no interpolated origin, no tokens (today: /)");
+  assert.deepEqual(saves, [], "R4/N6: non-owner tokens must never persist (today: 1 save)");
+  assert.equal(setCookieOf(r, "dp_session"), undefined, "R4: no dp_session issued to a non-owner");
+  assertCleared(r, "dp_state"); assertCleared(r, "dp_pkce");
+});
+
+test("T12-D3: owner session ⇒ 200; non-owner valid session ⇒ 403 {error:FORBIDDEN} (stale-session defense, M-7(ii) verbatim-case)", async () => {
+  const base = await startApp({}, { env: { OWNER_EMAIL: "owner@example.test" } }); const cfg = loadConfig(env({ OWNER_EMAIL: "owner@example.test" }));
+  const now = Math.floor(Date.now() / 1000);
+  const owner = signSession({ email: "owner@example.test", exp: now + 600 }, cfg.sessionKey);
+  assert.equal((await get(base, "/api/_protected", { cookie: `dp_session=${owner}` })).status, 200, "green-guard control: owner session passes");
+  const r = await get(base, "/api/_protected", { cookie: `dp_session=${signSession({ email: EMAIL, exp: now + 600 }, cfg.sessionKey)}` });
+  assert.equal(r.status, 403, "R5: valid-HMAC non-owner session must 403 (today: 200 — allowlist absent)");
+  assert.deepEqual(await r.json(), { error: "FORBIDDEN" }, "R5: 403 body is the FORBIDDEN envelope");
+  const caseVariant = signSession({ email: "Owner@example.test", exp: now + 600 }, cfg.sessionKey);
+  assert.equal((await get(base, "/api/_protected", { cookie: `dp_session=${caseVariant}` })).status, 403, "M-7(ii): match is verbatim-case — Owner@ ≠ owner@");
+});
+
+test("T12-D3 (F5 fail-closed): dropped app.set('ownerEmail') ⇒ 403-for-all, NEVER a next() bypass (no owner !== undefined loophole)", () => {
+  const cfg = loadConfig(env());
+  const cookie = `dp_session=${signSession({ email: "owner@example.test", exp: Math.floor(Date.now() / 1000) + 600 }, cfg.sessionKey)}`;
+  const req = { app: { get: (k: string): unknown => (k === "sessionKey" ? cfg.sessionKey : undefined) }, headers: { cookie } } as unknown as Request;
+  let nexted = false, code = 0, body: unknown = null;
+  const res = { locals: {}, status(c: number) { code = c; return this; }, json(b: unknown) { body = b; return this; } } as unknown as ExpressResponse;
+  requireAuth(req, res, (): void => { nexted = true; });
+  assert.equal(nexted, false, "R6: a missing ownerEmail registry key must NOT fall through (today: silent bypass — the owner!==undefined loophole shape)");
+  assert.equal(code, 403, "R6: fail-closed ⇒ 403 for EVERY session when the key is absent");
+  assert.deepEqual(body, { error: "FORBIDDEN" }, "R6: 403 FORBIDDEN envelope");
 });

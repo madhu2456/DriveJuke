@@ -15,7 +15,7 @@ export function cookieFlags(cfg: AppConfig): CookieFlags {
 const log = createLogger(); // single M-06 logger — F-1(c) degraded-path warn (login_no_refresh_token)
 
 /** C-12: ONE helper clears BOTH OAuth cookies; success, mismatch, error, and logout all route through it. */
-export function clearOAuthCookies(res: ExpressResponse, flags?: CookieFlags): void {
+export function clearOAuthCookies(res: ExpressResponse, flags: CookieFlags): void { // F2-LOW: flags REQUIRED — a missing `{secure}` would silently downgrade clearCookie attrs below prod Secure
   res.clearCookie("dp_state", flags);
   res.clearCookie("dp_pkce", flags);
 }
@@ -68,6 +68,12 @@ export function createAuthRouter(deps: { cfg: AppConfig; tokenStore: TokenStore 
     const claims = parsed?.id_token ? decodeClaims(parsed.id_token) : null;
     // NEW-03(a) validate-before-save: ok status AND id_token AND extracted sub precede save (sub lives in id_token ⇒ proof-of-order); non-2xx/5xx/missing id_token ⇒ graceful 401-class abort: ZERO saves, no dp_session, no 302, no crash.
     if (!upstream?.ok || !parsed?.access_token || !claims?.sub) { clearOAuthCookies(res, FLAGS); res.status(401).json({ error: "TOKEN_EXCHANGE_FAILED" }); return; }
+    // T12-D3 F16 insertion: allowlist choke BEFORE reuse-read/warn/save — non-owner gets ZERO side effects (no reuse-read, no warn, no save, no dp_session)
+    if (cfg.ownerEmail !== "" && (claims.email ?? "") !== cfg.ownerEmail) {
+      clearOAuthCookies(res, FLAGS);
+      res.redirect(302, "/?auth_error=forbidden"); // FIXED LITERAL target — no free-form/user-controlled redirect (closes the open-redirect / N-03 class by construction)
+      return;
+    }
     const expires_in = parsed.expires_in ?? 3600;
     // F-1(b): Google omits refresh_token on repeat logins — reuse the stored grant for this sub before falling back.
     let refresh_token = parsed.refresh_token ?? "";

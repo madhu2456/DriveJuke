@@ -10,6 +10,7 @@ export interface AppConfig {
   redirectUri: string;
   publicOrigin: string; // T12-D2: normalized PUBLIC_ORIGIN ("" = dev/unset)
   secureCookies: boolean; // T12-D2: true iff PUBLIC_ORIGIN set (https-only, fail-closed)
+  ownerEmail: string; // T12-D3: trimmed OWNER_EMAIL ("" = allowlist inactive — dev/unset sentinel)
   googleApiBase: string;
   googleTokenUrl: string;
   bundleGateBytes: number;
@@ -44,7 +45,18 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   if (publicOrigin !== "" && !publicOrigin.startsWith("https://")) {
     throw new Error("PUBLIC_ORIGIN must start with https:// (or be unset for localhost dev)");
   }
+  if (publicOrigin !== "") { // T12-D3 F1-LOW: bare-origin hardening — genuine new URL() checks, fail-closed naming PUBLIC_ORIGIN
+    let u: URL | null = null;
+    try { u = new URL(publicOrigin); } catch { u = null; } // unparseable ⇒ null ⇒ same fail-closed throw (never silently accepted)
+    if (u === null || u.username !== "" || u.password !== "" || u.pathname !== "/" || u.search !== "" || u.hash !== "" || u.origin !== publicOrigin) {
+      throw new Error("PUBLIC_ORIGIN must be a bare https origin — no userinfo, path, query, or hash (canonical origin only)");
+    }
+  }
   const secureCookies = publicOrigin.startsWith("https://");
+  const ownerEmail = (env.OWNER_EMAIL || "").trim(); // M-7(i): trim paste-whitespace from .env — downstream match stays verbatim-case (M-7(ii))
+  if (publicOrigin !== "" && ownerEmail === "") {
+    throw new Error("OWNER_EMAIL is required when PUBLIC_ORIGIN is set (fail-closed allowlist)");
+  }
   return {
     port,
     tokenKey,
@@ -53,6 +65,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     clientSecret: env.GOOGLE_CLIENT_SECRET || "",
     publicOrigin,
     secureCookies,
+    ownerEmail,
     redirectUri: publicOrigin ? `${publicOrigin}/api/auth/callback` : `http://localhost:${port}/api/auth/callback`, // default = byte-identical to old when unset
     googleApiBase,
     googleTokenUrl,

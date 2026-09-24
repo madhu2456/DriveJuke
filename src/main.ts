@@ -3,7 +3,7 @@ import "plyr/dist/plyr.css"; // ui-ux T8 carry: LOCAL plyr CSS rides the bundle 
 // Step-0 selection flow: the ONE queue.enqueue( per media selection lives inside mountBrowse's frozen T7 handler
 // (src/ui.ts); this root binds ONLY the dp:track fan-out — NEVER an enqueue-on-dp:track handler (it would loop).
 import { listFolder, type FileItem } from "./api.ts";
-import { startAuthPopup, type AuthApi, type Session } from "./auth.ts";
+import { startAuthPopup, popupAuthError, AUTH_REJECTED_MSG, type AuthApi, type Session } from "./auth.ts";
 import { bindKeys } from "./input.ts";
 import { attachPlaybackState, type KeyValueStore } from "./playbackState.ts";
 import { mountPlayer, type PlayerHandle } from "./player.ts";
@@ -52,6 +52,7 @@ const api: AuthApi = { me: async (): Promise<Session | null> => { const r = awai
 const onFatal = (err: unknown): void => { // A-1 router: boot/async rejections land in the role=status renderer
   const msg = err instanceof Error ? err.message : String(err);
   if (/401|AUTH_REQUIRED/.test(msg)) { signIn(); return; } // api.ts carries `HTTP 401` on the MESSAGE (there is no .status)
+  if (/403|FORBIDDEN/.test(msg)) { show(AUTH_REJECTED_MSG); return; } // T12-D3 F1(iii): api.ts carries `HTTP 403` on the MESSAGE — stale-session defense-in-depth, shared literal
   show(msg);
 };
 const signIn = (): void => {
@@ -65,4 +66,5 @@ const boot = (): void => {
     .catch(onFatal);
 };
 window.addEventListener("unhandledrejection", (ev) => { ev.preventDefault(); onFatal(ev.reason); }); // nav-time 401s route to the same prompt
-boot(); // initial list probe: 401 ⇒ sign-in popup, success ⇒ mountBrowse
+const rejectedBoot = popupAuthError(window.location.search); // T12-D3 F1(ii): popup at /?auth_error=forbidden ⇒ suppression (boot() would 401 ⇒ NESTED sign-in chain)
+if (rejectedBoot !== null) show(rejectedBoot); else boot(); // initial list probe: 401 ⇒ sign-in popup, success ⇒ mountBrowse

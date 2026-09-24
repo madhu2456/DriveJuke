@@ -67,6 +67,7 @@ import { parseHTML } from "linkedom";
 import { listFolder, type FileItem } from "../src/api.ts";
 import { queue } from "../src/queue.ts";
 import { startAuthPopup, type AuthApi, type AuthOpts, type Session } from "../src/auth.ts";
+import * as authD3 from "../src/auth.ts"; // D3 red seam: symbols absent today — namespace read keeps every pre-existing pin GREEN (plan B.4 named-import flips at green)
 import { renderPlaylist } from "../src/playlist.ts";
 import { bindKeys } from "../src/input.ts";
 
@@ -77,7 +78,7 @@ const T2: FileItem = { id: "vid-00002", name: "two.mp4", mimeType: "video/mp4" }
 const T3: FileItem = { id: "vid-00003", name: "three.mp4", mimeType: "video/mp4" };
 type Outcome = { ok: true; value: Session } | { ok: false; error: unknown } | null;
 type ApiCtl = { calls: number; answer: Session | null };
-type Popup = { closed: boolean };
+type Popup = { closed: boolean; location?: { search?: string } }; // N2 (plan-sanctioned): optional location seam for the D3 rejection rigs — existing { closed: false } literals stay assignable
 type Rig = { win: EventTarget & { open(url: string): Popup }; popup: Popup; openCalls: string[]; ctl: ApiCtl; box: { out: Outcome } };
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
 const fresh = (): HTMLElement => parseHTML('<div id="app"></div>').document.querySelector("#app") as HTMLElement;
@@ -105,6 +106,7 @@ function authRig(answer: Session | null): Rig { // caller enables mock timers FI
   const ctl: ApiCtl = { calls: 0, answer };
   return { win, popup, openCalls, ctl, box: track(startAuthPopup(win, makeApi(ctl), {})) }; // {} ⇒ AuthOpts defaults (1000/30000)
 }
+const A = authD3 as unknown as { popupAuthError?: (search: string) => string | null; AUTH_REJECTED_MSG?: string }; // T12-D3 symbols (undefined ⇒ RED on the assertion below, never an import failure)
 beforeEach(() => {
   (globalThis as unknown as { window: EventTarget }).window = new EventTarget(); // fresh queue dispatch seam per test (F8)
   queue.clear();
@@ -291,4 +293,57 @@ test("M-05 window focus ⇒ IMMEDIATE recheck: a 'focus' event mid-interval fire
   assert.equal(r.ctl.calls, 1, "'focus' ⇒ IMMEDIATE recheck: +1 /me call with NO timer advanced (count moved without any tick)");
   t.mock.timers.tick(1000); await flush(); // t=1500
   assert.ok(r.ctl.calls >= 2, "polling CONTINUES after the focus-triggered recheck (cadence not cancelled — ≥2 by t=1500; exact count unpinned: two legit reschedule shapes)");
+});
+
+test("T12-D3: popupAuthError parser + startAuthPopup REJECTS at the FIRST poll boundary on popup.location.search=auth_error=forbidden (ctl.calls===0 at rejection; continuation polls on)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const r = authRig(null); r.popup.location = { search: "?auth_error=forbidden" };
+  t.mock.timers.tick(1000); await flush();
+  const o = r.box.out;
+  assert.ok(o !== null && o.ok === false, "R7/F1(ii): rejection at the FIRST boundary — no 30-tick timeout (today: never rejects)");
+  assert.equal(r.ctl.calls, 0, "N1: the boundary check precedes api.me() — zero wasted round trips at rejection");
+  assert.equal(String(o.error), A.AUTH_REJECTED_MSG, "R7: rejection message is EXACTLY AUTH_REJECTED_MSG (single shared literal)");
+  assert.deepEqual([typeof A.popupAuthError, A.popupAuthError!("?auth_error=forbidden"), A.popupAuthError!(""), A.popupAuthError!("?x=1")], ["function", A.AUTH_REJECTED_MSG, null, null], "R7: parser exported — forbidden ⇒ AUTH_REJECTED_MSG; '' / '?x=1' ⇒ null (no false rejection)");
+  const c = authRig(null); c.popup.location = { search: "" }; // continuation case: same-origin WITHOUT the param ⇒ polling keeps going
+  t.mock.timers.tick(1000); await flush();
+  assert.ok(c.ctl.calls >= 1, "continuation: later ticks still fire api.me() when the param is absent");
+  assert.equal(c.box.out, null, "rejection fires ONLY when the same-origin auth_error param is present");
+});
+
+test("T12-D3 (B1): cross-origin SecurityError on popup.location does not break polling — rejection fires only at same-origin auth_error=forbidden", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let crossOrigin = true; const r = authRig(null);
+  Object.defineProperty(r.popup, "location", { configurable: true, get: (): unknown => {
+    if (crossOrigin) throw new DOMException("Blocked a frame with origin from accessing a cross-origin frame.", "SecurityError");
+    return { search: "?auth_error=forbidden" };
+  } });
+  t.mock.timers.tick(1000); await flush();
+  assert.ok(r.ctl.calls >= 1, "R8/B1: polling SURVIVES the cross-origin phase — later ticks still fire api.me() (unguarded read would kill the re-arm)");
+  assert.equal(r.box.out, null, "R8/B1: NO rejection while cross-origin (guarded read yields '' — rejection waits for same-origin)");
+  crossOrigin = false; // same-origin redirect carrying the fixed-literal param
+  t.mock.timers.tick(1000); await flush();
+  const o = r.box.out as { ok: false; error: unknown } | null; // cast = repo pattern (tests/playlist.test.ts:267/282): post-assert.equal narrowing collapses the union
+  assert.ok(o !== null && o.ok === false, "R8: EXACTLY ONE rejection after the same-origin auth_error=forbidden redirect (today: never — boundary check absent)");
+  assert.equal((o.error as Error).message, A.AUTH_REJECTED_MSG, "rejection value is an Error whose message is EXACTLY AUTH_REJECTED_MSG");
+  const frozen = r.ctl.calls; t.mock.timers.tick(5000); await flush();
+  assert.equal(r.ctl.calls, frozen, "finish() cleared the cadence timer — ZERO further me() calls after rejection (≤1-tick stop, never tick 30)");
+});
+
+test("T12-D3 substrate (GREEN guard): listFolder maps HTTP 403 → thrown message carries 'listFolder: HTTP 403 for /api/files' (src/api.ts:21 reachability for the onFatal /403/ branch)", async () => {
+  const real = globalThis.fetch; globalThis.fetch = (async (): Promise<Response> => new Response(JSON.stringify({ error: "FORBIDDEN" }), { status: 403, headers: { "content-type": "application/json" } })) as typeof fetch;
+  try {
+    const err = await listFolder().then(() => null, (e: unknown) => e);
+    assert.ok(err instanceof Error, "403 must REJECT, never resolve");
+    assert.match((err as Error).message, /listFolder: HTTP 403 for \/api\/files/, "status 403 rides the message verbatim (pre-existing substrate — no src/api.ts change in D3)");
+    assert.equal((err as { status?: number }).status, undefined, "no status property — main.ts detects via message regex only");
+  } finally { globalThis.fetch = real; }
+});
+
+test("T12-D3: main.ts stale-session defense — onFatal /403|FORBIDDEN/ branch, boot popupAuthError suppression, SINGLE-SOURCE rejection literal", () => {
+  const main = readMain();
+  assert.match(main, /403\|FORBIDDEN/, "R10/F1(iii): onFatal gains the /403|FORBIDDEN/ branch (today: absent — a stale session renders the raw 'HTTP 403' text)");
+  assert.match(main, /popupAuthError\(window\.location\.search\)/, "R10/F1(ii): boot reads auth_error and shows WITHOUT boot() (else nested popup chain)");
+  assert.ok(main.includes("AUTH_REJECTED_MSG"), "parent shows the SHARED identifier — never a drifted literal copy");
+  const n = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).reduce((k, f) => k + readFileSync(f, "utf8").split("access restricted — invite-only").length - 1, 0);
+  assert.equal(n, 1, "DoD literal single-source: the message text exists EXACTLY ONCE across src/ (the AUTH_REJECTED_MSG definition)");
 });

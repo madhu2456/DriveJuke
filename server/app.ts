@@ -14,6 +14,7 @@ import type { TokenStore } from "./tokenStore.ts";
 export function createApp(deps: { cfg: AppConfig; tokenStore: TokenStore; getAccessToken?: GetAccessToken }): Application {
   const app = express();
   app.set("sessionKey", deps.cfg.sessionKey); // requireAuth resolves its HMAC key per request (no cookie-parser dep)
+  app.set("ownerEmail", deps.cfg.ownerEmail); // T12-D3: allowlist read per request by requireAuth (mirrors the sessionKey seam; "" when unset ⇒ dev-disable preserved)
   app.set("cfg", deps.cfg); // T3: proxyRange resolves googleApiBase per request through this seam (B-03)
   app.use(securityHeaders);
   app.use(createAuthRouter(deps));
