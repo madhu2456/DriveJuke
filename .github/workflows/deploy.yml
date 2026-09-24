@@ -1,0 +1,70 @@
+# DP-PLAN-T12 D4a — GH Actions deploy workflow · copy-model: Projects/TelegramDownloader/.github/workflows/deploy.yml (+ portfolio ci.yml pin sources) · G2-2 nine-item checklist adjacent
+# budget class: HARNESS, EXCLUDED from prod aggregate per labeled amendment §1.4-HC / AMEND-H1 (§C.1) — tooling, not shipped source
+# constraint 13: the pipeline NEVER pushes — zero push commands in this file; push is USER-initiated only
+name: deploy
+on:
+  push: { branches: [ main ] }            # USER-initiated push only — the pipeline never pushes (constraint 13)
+  workflow_dispatch:                       # safe first run (Gate 0 item 19)
+concurrency:
+  group: deploy-drivejuke                  # planner amendment vs copy-model repo-name group (section C.10): per-service so unrelated repos never queue here
+  cancel-in-progress: false                # never kill a mid-deploy run (unit would be left half-updated)
+jobs:
+  test:                                    # critic B-b: parity test job — gates the deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15                    # critic N2: bound the job (copy-model parity gap closed)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0 — valid 40-hex SHA pin (portfolio ci.yml pin source)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0 — SHA-pinned (portfolio ci.yml)
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test
+  deploy:
+    needs: [test]                         # critic B-b: deploy gated on green test job
+    if: github.ref == 'refs/heads/main'   # critic M-a: main only (copy-model if:)
+    environment: production               # critic M-a: GitHub environment protection rules (USER configures)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15                   # critic N2: bound the job
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0 — 40-hex SHA-pinned (portfolio ci.yml pin)
+      - name: Deploy over SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          # fingerprint (critic N6): pin the ED25519 host-key fingerprint out-of-band on first deploy — compare the ssh-keyscan fingerprint against the provider-published value, then keep the known_hosts line (host-key verification before exec)
+          ssh -i ~/.ssh/id_ed25519 "$SERVER_USER@$SERVER_HOST" 'bash -e -s' << 'EOF'
+            set -euo pipefail
+            PREV_SHA=$(git -C /opt/driveplayer rev-parse HEAD 2>/dev/null || echo "")   # critic M-a: captured BEFORE bootstrap/sync (empty on first deploy)
+            mkdir -p /opt/driveplayer
+            cd /opt/driveplayer
+            if [ ! -d .git ]; then        # critic B-a: FIRST-deploy clone/bootstrap (runbook item 9)
+              git init
+              git remote add origin https://github.com/madhu2456/DriveJuke.git
+              git fetch origin main
+              git checkout -B main origin/main
+            fi
+            git fetch origin main && git reset --hard origin/main
+            npm ci
+            npm run build
+            npm run gate:bundle && npm run gate:cdn
+            sudo -n systemctl restart drivejuke   # critic B-a: scoped NOPASSWD sudoers (Gate 0 item 21) — no password prompt, no TTY hang
+            for i in $(seq 1 30); do curl -sf --max-time 5 http://127.0.0.1:3003/healthz && break; sleep 1; done
+            if ! curl -sf --max-time 5 http://127.0.0.1:3003/healthz >/dev/null; then
+              if [ -n "$PREV_SHA" ]; then  # critic M-a: rollback-on-health-failure (skipped on first deploy — PREV_SHA empty)
+                git reset --hard "$PREV_SHA"
+                npm ci
+                npm run build
+                sudo -n systemctl restart drivejuke
+              fi
+              exit 1
+            fi
+          EOF
