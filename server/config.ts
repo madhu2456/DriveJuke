@@ -10,6 +10,7 @@ export interface AppConfig {
   redirectUri: string;
   googleApiBase: string;
   googleTokenUrl: string;
+  googleJwksUrl: string;
   bundleGateBytes: number;
 }
 
@@ -38,6 +39,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   const googleTokenUrl = googleApiBase === "https://www.googleapis.com"
     ? "https://oauth2.googleapis.com/token"
     : `${googleApiBase}/oauth2/token`;
+  // C-06 seam: JWKS for id_token RS256 verification — same default/non-default seam as the token URL.
+  const googleJwksUrl = googleApiBase === "https://www.googleapis.com"
+    ? "https://www.googleapis.com/oauth2/v3/certs"
+    : `${googleApiBase}/oauth2/v3/certs`;
   return {
     port,
     tokenKey,
@@ -47,6 +52,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     redirectUri: `http://localhost:${port}/api/auth/callback`,
     googleApiBase,
     googleTokenUrl,
+    googleJwksUrl,
     bundleGateBytes: Number(env.BUNDLE_GATE_BYTES || 153600),
   };
 }

@@ -3,7 +3,7 @@
 // the timeout tick IS the final recheck (call #30 AT 30000 ms) then rejects "auth timeout"; popup.closed is observed ONLY at poll
 // boundaries ⇒ "popup closed" (distinct, never conflated, NO synchronous watcher); "focus" ⇒ immediate me() with ZERO timer advance.
 export interface Session { email: string; } // exactly the /api/auth/me envelope (server/routes/auth.ts:79)
-export interface AuthApi { me(): Promise<Session | null>; } // null = 401/AUTH_REQUIRED behind the seam
+export interface AuthApi { me(): Promise<Session | null>; logout(): Promise<void>; } // null = 401/AUTH_REQUIRED behind the seam
 export interface AuthOpts { pollMs?: number; timeoutMs?: number; } // ALL optional — defaults 1000 ms / 30000 ms
 export type AuthWin = EventTarget & { open(url: string): { closed: boolean } | null }; // node EventTarget + popup seam
 

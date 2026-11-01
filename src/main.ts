@@ -47,7 +47,7 @@ window.addEventListener("dp:track", (ev) => {
 });
 bindKeys(window, { onNext: () => queue.next(), onPrev: () => queue.prev() }); // N/P advance + clamp (plan 424)
 renderPlaylist(panel, [], -1); // arm the aria-live panel at boot: "No tracks" until the first selection
-const api: AuthApi = { me: async (): Promise<Session | null> => { const r = await fetch("/api/auth/me"); return r.ok ? ((await r.json()) as Session) : null; } }; // 401 ⇒ null behind the seam
+const api: AuthApi = { me: async (): Promise<Session | null> => { const r = await fetch("/api/auth/me"); return r.ok ? ((await r.json()) as Session) : null; }, logout: async (): Promise<void> => { await fetch("/api/auth/logout", { method: "POST" }); } }; // 401 ⇒ null behind the seam; C-19: logout is POST (state-changing)
 
 const onFatal = (err: unknown): void => { // A-1 router: boot/async rejections land in the role=status renderer
   const msg = err instanceof Error ? err.message : String(err);
