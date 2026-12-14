@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -51,6 +52,11 @@ afterEach(async () => {
   up = failLoud;
   reqs.length = 0;
   while (cleanups.length) await cleanups.pop()!();
+  // Step 6 stall teardown: a parked (never-answered) upstream handler holds its socket in the shared
+  // fakeDrive connection pool. Destroying pooled sockets kills the parked server-side fetch (502 path),
+  // which frees the dispatcher so later tests/clients get fresh sockets instead of reusing the dead one.
+  // Healthy tests see only already-drained sockets destroyed — no behavior change.
+  fakeDrive.closeAllConnections();
 });
 
 async function startApp(): Promise<{ base: string; cookie: string }> {
@@ -287,6 +293,112 @@ test("LOW#4 empty/whitespace-only q treated as ABSENT: ?q= and ?q=%20 ⇒ upstre
   }
 });
 
+// --- Step 6 (SEC-TIMEOUT-01) RED: stalled list upstreams (real loopback fakeDrive, no headers / partial body) ---
+const LIST_BOUND_MS = 10_000;
+const LIST_WATCHDOG_MS = LIST_BOUND_MS + 3_000;
+// The client fetch carries a test-side AbortController fired AT the watchdog: once the (expected) red verdict
+// is recorded the client socket is destroyed so server-side teardown (closeAllConnections/close) can complete
+// instead of awaiting a permanently-parked connection. The server under test still has NO timeout pre-fix, so
+// the verdict remains the watchdog — the abort only unblocks teardown AFTER the verdict. Post-fix the server
+// aborts its own upstream at ~10s and settles the client response long before this controller fires.
+async function fetchWithinBound(url: string, cookie: string, ms: number): Promise<{ status: number; body: string; elapsed: number }> {
+  const t0 = Date.now();
+  const ac = new AbortController();
+  const work = (async (): Promise<{ status: number; body: string }> => { const r = await fetch(url, { headers: { cookie }, signal: ac.signal }); return { status: r.status, body: await r.text() }; })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watchdog = new Promise<never>((_res, rej) => { timer = setTimeout(() => { ac.abort(); rej(new Error("WATCHDOG_TIMEOUT")); }, ms); });
+  try { const out = await Promise.race([work, watchdog]); return { ...out, elapsed: Date.now() - t0 }; }
+  finally { if (timer) clearTimeout(timer); void work.catch(() => undefined); }
+}
+test("SEC-TIMEOUT-01 RED (list, headers-stall): stalled files.list rejects within 10s bound with 502 UPSTREAM_ERROR; exactly ONE upstream dispatch (stall never enters the 401-retry)", async () => {
+  up = (_q, _s) => { /* never respond: pre-headers stall */ };
+  const { base, cookie } = await startApp();
+  let out: { status: number; body: string; elapsed: number } | null = null;
+  let wd = false;
+  try { out = await fetchWithinBound(`${base}/api/files`, cookie, LIST_WATCHDOG_MS); } catch (e) { wd = String(e).includes("WATCHDOG_TIMEOUT"); }
+  assert.ok(!wd && out !== null, `stalled list fetch must settle within the ${LIST_WATCHDOG_MS}ms watchdog (hang proves no per-attempt timeout)`);
+  assert.ok(out!.elapsed >= 9_000 && out!.elapsed < LIST_WATCHDOG_MS, `abort at spec bound, not instantly (elapsed ${out!.elapsed}ms)`);
+  assert.equal(out!.status, 502, "stall maps to the preserved 502 path");
+  assert.deepEqual(JSON.parse(out!.body), { error: "UPSTREAM_ERROR" }, "502 body is exactly {error:UPSTREAM_ERROR}");
+  assert.equal(reqs.length, 1, "exactly ONE upstream dispatch — a pure stall must NOT enter the single 401-retry (retry is genuine-401 only)");
+});
+test("SEC-TIMEOUT-01 RED (list, body-stall): headers then stalled body rejects within bound with 502 UPSTREAM_ERROR (fetch-signal body governance)", async () => {
+  up = (_q, s) => { s.setHeader("content-type", "application/json"); s.writeHead(200); s.write('{\"files\":[]'); /* partial body, never end */ };
+  const { base, cookie } = await startApp();
+  let out: { status: number; body: string; elapsed: number } | null = null;
+  let wd = false;
+  try { out = await fetchWithinBound(`${base}/api/files`, cookie, LIST_WATCHDOG_MS); } catch (e) { wd = String(e).includes("WATCHDOG_TIMEOUT"); }
+  assert.ok(!wd && out !== null, `body-stalled list fetch must settle within watchdog (hang disproves body governance — return to architect, no silent second timer)`);
+  assert.ok(out!.elapsed >= 9_000 && out!.elapsed < LIST_WATCHDOG_MS, `body abort at spec bound (elapsed ${out!.elapsed}ms)`);
+  assert.equal(out!.status, 502, "body stall maps to the preserved 502 parse path");
+  assert.deepEqual(JSON.parse(out!.body), { error: "UPSTREAM_ERROR" }, "502 body is exactly {error:UPSTREAM_ERROR}");
+  assert.equal(reqs.length, 1, "exactly ONE upstream dispatch — body stall must NOT enter the 401-retry");
+});
+test("SEC-TIMEOUT-01 RED (list, second-attempt stall): genuine 401 then stalled retry rejects within bound with 502; exactly two dispatches, two token calls", async () => {
+  let tokenCalls = 0;
+  const cfg = loadConfig({ PATH: process.env.PATH, DP_SESSION_KEY: KEY.toString("base64"), DRIVEJUKE_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_API_BASE: drive });
+  const s = createApp({ cfg, tokenStore: {} as TokenStore, getAccessToken: async (): Promise<string> => { tokenCalls++; return TOK; } }).listen(0, "127.0.0.1");
+  cleanups.push(() => new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); })); await once(s, "listening");
+  const base = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+  const cookie = `dp_session=${signSession({ email: "u@x.test", exp: Math.floor(Date.now() / 1000) + 3600 }, cfg.sessionKey)}`;
+  up = (q, s2) => { if (reqs.length === 1) { s2.statusCode = 401; s2.end(); } /* second dispatch: never respond (stall) */ };
+  let out: { status: number; body: string; elapsed: number } | null = null;
+  let wd = false;
+  try { out = await fetchWithinBound(`${base}/api/files`, cookie, LIST_WATCHDOG_MS + 2_000); } catch (e) { wd = String(e).includes("WATCHDOG_TIMEOUT"); }
+  assert.ok(!wd && out !== null, "second-attempt stall must settle within watchdog");
+  // Lower bound (critic C3 / reviewer info): the total must be at least the single-attempt 10s spec bound minus
+  // 1s arrival slack — the genuine-401 first attempt settles quickly and the stall is on the SECOND attempt, so
+  // the retry fetch abort at its own 10s bound dominates total elapsed. An instantly-failing retry (wrong-status
+  // or non-abort wiring) would satisfy status/dispatch/token counts but dwell ~0ms; this bound forbids that.
+  // (Deliberately NOT 9_000+second-attempt-10s: the spec bound is PER ATTEMPT, not cumulative; 9_000 is the
+  // correct bar — an instant retry fails it, a spec-bound retry passes it.)
+  assert.ok(out!.elapsed >= 9_000 && out!.elapsed < LIST_WATCHDOG_MS + 2_000, `second-attempt abort at spec bound, not instantly (elapsed ${out!.elapsed}ms)`);
+  assert.equal(out!.status, 502, "retry stall maps to 502 UPSTREAM_ERROR");
+  assert.deepEqual(JSON.parse(out!.body), { error: "UPSTREAM_ERROR" });
+  assert.equal(reqs.length, 2, "exactly two upstream dispatches (genuine-401 retry preserved, then stall-bounded)");
+  assert.equal(tokenCalls, 2, "initial + exactly one refresh token call (fresh signal per attempt)");
+});
+// --- Step 6 (e) REGRESSION GUARD (must PASS today and after Steps 10-11): streaming proxyRange has NO total-duration timeout ---
+// Mechanism: (1) behavioral slow-drip — 12 chunks at 90ms gaps (~1.1s) through GET /api/files/:id must complete in
+// full; a total-duration wiring on the streaming fetch would truncate/kill it. A >10s wall-clock drip would prove
+// the same property at spec scale but cost 10s+ suite time; the scaled drip plus (2) the source guard below proves
+// no-total-duration-wiring without the wait: proxyRange's ONLY signal is the client-close AbortController (never a
+// timer). Inter-chunk gaps are >> per-chunk latency, so the drip exercises the inter-read (idle) regime that
+// proxy_read_timeout 3600s governs, not a stall.
+test("SEC-TIMEOUT-01 guard (e): long slow-drip Range stream completes (no total-duration timeout on proxyRange)", async () => {
+  up = (_q, s) => {
+    s.setHeader("content-type", "application/octet-stream");
+    s.writeHead(200);
+    let n = 0;
+    const iv = setInterval(() => { n++; s.write(`chunk-${n}\n`); if (n >= 12) { clearInterval(iv); s.end(); } }, 90);
+    s.on("close", () => clearInterval(iv));
+  };
+  const { base, cookie } = await startApp();
+  const t0 = Date.now();
+  const r = await fetch(`${base}/api/files/${ID}`, { headers: { cookie, range: "bytes=0-" } });
+  assert.equal(r.status, 200, "streaming route serves the drip");
+  const text = await r.text();
+  const elapsed = Date.now() - t0;
+  assert.ok(text.includes("chunk-1\n") && text.includes("chunk-12\n"), "full drip delivered — stream was not truncated by any total-duration kill");
+  assert.equal(text.trim().split("\n").length, 12, "all 12 chunks present");
+  assert.ok(elapsed >= 800, `drip really streamed over time (elapsed ${elapsed}ms), proving inter-chunk gaps survive`);
+  assert.equal(reqs.length, 1, "exactly one upstream streaming dispatch");
+});
+test("SEC-TIMEOUT-01 guard (e) source: server/proxyRange.ts contains NO AbortSignal.timeout wiring (only client-close signal)", () => {
+  const src = readFileSync(new URL("../server/proxyRange.ts", import.meta.url), "utf8");
+  assert.ok(!src.includes("AbortSignal.timeout"), "proxyRange must never gain a timer-based (total-duration) abort — streaming is excepted from SEC-TIMEOUT-01");
+  assert.ok(src.includes("upstreamAc.signal"), "the ONLY streaming signal remains the client-close AbortController");
+  // Critic C4 harden (string-guard bypass class): a timer-callback abort of upstreamAc would evade the
+  // AbortSignal.timeout string check above. Pin the abort surface structurally: upstreamAc.abort() may appear
+  // ONLY inside the client-close handler on upstreamAc (never in a timer, never unconditionally). Today the
+  // sole call site is proxyRange.ts:29 (`if (!res.writableFinished) upstreamAc.abort()`), which is exactly
+  // the guarded line below — presence of any OTHER abort shape fails this test at Step 16 review.
+  const abortSites = src.split("upstreamAc.abort()").length - 1;
+  assert.equal(abortSites, 1, "exactly ONE upstreamAc.abort() call site — the client-close handler (a timer/total-duration kill would add a second)");
+  assert.ok(!src.includes("setTimeout"), "no setTimeout timer in proxyRange — no timer-callback abort shape (C4)");
+  assert.ok(!src.includes("setInterval"), "no setInterval timer in proxyRange — no periodic-kill shape (C4)");
+  assert.ok(src.includes('res.on("close"') && src.includes("!res.writableFinished"), "the sole abort stays gated on client-close + unfinished response (H-07)");
+});
 test("m11 pin: non-numeric pageSize (abc) ⇒ 400 {error:bad_request} with ZERO upstream (shared validateListQuery)", async () => {
   const { base, cookie } = await startApp(); const r = await fetch(`${base}/api/files?pageSize=abc`, { headers: { cookie } });
   assert.equal(r.status, 400, "non-numeric pageSize ⇒ 400");

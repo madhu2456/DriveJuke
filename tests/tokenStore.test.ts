@@ -3,6 +3,9 @@ import { afterEach, test } from "node:test";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { MockAgent, setGlobalDispatcher } from "undici";
 import { TokenStore } from "../server/tokenStore.ts";
 
@@ -204,4 +207,108 @@ test("F-1(c): stale access-only pair rejects AUTH_REQUIRED cleanly with ZERO ups
   await store.save(SUB_A, { access_token: "ya29.STALE", refresh_token: "", expires_in: -60, expires_at: Math.floor(Date.now() / 1000) - 60 } as Pair);
   await assert.rejects(() => store.getAccessToken(), /AUTH_REQUIRED/, "no refresh grant → fail closed as AUTH_REQUIRED, no crash");
   assert.equal(hits, 0, "zero upstream calls: the refresh path must fail before dispatch");
+});
+
+// --- Step 6 (SEC-TIMEOUT-01) RED: bounded stalled-refresh failure, preflight-hang + body-stall ---
+// Literal-sourcing (REV-01): expected messages are read from server/tokenStore.ts:164,166 at authoring time.
+const LIT_A_UNREACHABLE = "UPSTREAM_ERROR: token endpoint unreachable";
+const LIT_B_UNREADABLE = "UPSTREAM_ERROR: token response unreadable";
+const TIMEOUT_BOUND_MS = 10_000;
+const WATCHDOG_MS = TIMEOUT_BOUND_MS + 3_000; // 13s: spec 10s bound + 3s scheduler slack
+// Mechanism (probed this run, Node v22.23.2, undici 7.29.1): node:test mock.timers does NOT drive
+// AbortSignal.timeout (internal timer), and undici MockAgent reply data mangles Node streams. Therefore the
+// stall is a real loopback HTTP server (same seam family as tests/list.test.ts) whose response NEVER arrives
+// (pre-headers) or whose body NEVER completes (headers-then-stall). Pre-fix code has no signal => the operation
+// genuinely hangs; a test-side watchdog races it and fails the test fast (no indefinite suite hang), then tears
+// down the stall so the fetch dies and the process exits cleanly. Post-fix, AbortSignal.timeout(10_000) aborts
+// at ~10s, well inside the watchdog. Suite stays <120s; no real-network access (127.0.0.1 only).
+interface StallServer { url: string; hits: number; setMode: (m: "headers-stall" | "body-stall" | "ok") => void; close: () => Promise<void> }
+async function startStallServer(): Promise<StallServer> {
+  let hits = 0;
+  let mode: "headers-stall" | "body-stall" | "ok" = "headers-stall";
+  const srv = createServer((req, res) => {
+    hits++;
+    req.resume();
+    if (mode === "headers-stall") return; // never writeHead, never end — pre-headers stall forever
+    if (mode === "body-stall") { res.writeHead(200, { "content-type": "application/json" }); res.write('{"access_token":"ya29.STALLED"'); return; } // headers + partial body, then never end
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(okBody());
+  });
+  srv.listen(0, "127.0.0.1");
+  await once(srv, "listening");
+  const port = (srv.address() as AddressInfo).port;
+  return { url: `http://127.0.0.1:${port}/oauth2/token`, get hits() { return hits; }, setMode: (m) => { mode = m; }, close: async () => { srv.closeAllConnections(); await new Promise<void>((r) => srv.close(() => r())); } };
+}
+function withWatchdog<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`WATCHDOG_TIMEOUT: operation still pending after ${ms}ms (spec bound ${TIMEOUT_BOUND_MS}ms) — presumed indefinite hang`)), ms);
+    p.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+  });
+}
+const expectRejectWithinBound = async (p: Promise<unknown>, expected: string): Promise<number> => {
+  const t0 = Date.now();
+  let err: unknown = null;
+  try { await withWatchdog(p, WATCHDOG_MS); } catch (e) { err = e; }
+  const elapsed = Date.now() - t0;
+  assert.ok(err !== null, `operation must reject within bound (elapsed ${elapsed}ms)`);
+  assert.ok(!String(err).includes("WATCHDOG_TIMEOUT"), `operation must settle before the ${WATCHDOG_MS}ms watchdog (still pending at ${elapsed}ms => no per-attempt timeout)`);
+  assert.ok(elapsed < WATCHDOG_MS, `operation must settle within bound (elapsed ${elapsed}ms)`);
+  assert.equal(String(err instanceof Error ? err.message : err), expected, "timeout failure must surface the exact preserved UPSTREAM_ERROR literal (tokens kept)");
+  return elapsed;
+};
+
+test("SEC-TIMEOUT-01 RED: stalled refresh (never headers) rejects within 10s bound with exact literal; inflight clears; later caller recovers WITHOUT restart", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  const upstream = await startStallServer(); // starts in headers-stall mode
+  mock(); // net disabled for non-loopback; loopback stall traffic uses real fetch? No — MockAgent intercepts ALL. Use real dispatcher for loopback via enableNetConnect.
+  // mock() above installed a disableNetConnect agent; re-point it to passthrough loopback so the SAME store instance can reach the stall server. (File seam already proven by existing tests; this test needs a real hanging socket.)
+  agent?.enableNetConnect((h: string) => h.includes("127.0.0.1"));
+  const store = new TokenStore(file, KEY, { ...OAUTH, tokenUrl: upstream.url });
+  await store.save(SUB_A, expired());
+  try {
+    const elapsed = await expectRejectWithinBound(store.getAccessToken(), LIT_A_UNREACHABLE);
+    assert.ok(elapsed >= 9_000 && elapsed < WATCHDOG_MS, `abort must fire at the spec bound, not instantly (elapsed ${elapsed}ms)`);
+    assert.equal(upstream.hits, 1, "exactly one stalled upstream attempt dispatched");
+    // Recovery WITHOUT restart: flip the SAME upstream to healthy; the SAME store instance must succeed (inflight cleared, tokens kept).
+    upstream.setMode("ok");
+    assert.equal(await store.getAccessToken(), NEW_ACCESS, "after timeout, inflight clears and a later caller succeeds on the same instance (no restart)");
+    assert.equal(upstream.hits, 2, "exactly one recovery refresh after recovery (stalled attempt + healthy retry)");
+  } finally { await upstream.close(); }
+});
+
+test("SEC-TIMEOUT-01 RED: concurrent callers share ONE stalled attempt; ALL reject within bound with exact literal", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  const stall = await startStallServer();
+  mock();
+  agent?.enableNetConnect((h: string) => h.includes("127.0.0.1"));
+  const store = new TokenStore(file, KEY, { ...OAUTH, tokenUrl: stall.url });
+  await store.save(SUB_A, expired());
+  const t0 = Date.now();
+  const settled = await withWatchdog(Promise.allSettled(Array.from({ length: 5 }, () => store.getAccessToken())), WATCHDOG_MS).catch((e: unknown) => e);
+  const elapsed = Date.now() - t0;
+  await stall.close();
+  assert.ok(Array.isArray(settled), `all concurrent callers must settle within bound (still pending at ${elapsed}ms => hang)`);
+  assert.ok(elapsed < WATCHDOG_MS, `concurrent callers settled in ${elapsed}ms (< ${WATCHDOG_MS}ms watchdog)`);
+  const results = settled as PromiseSettledResult<string>[];
+  assert.equal(results.length, 5, "all five concurrent callers settled");
+  for (const r of results) {
+    assert.equal(r.status, "rejected", "every concurrent caller must reject on stall (single-flight blast radius bounded)");
+    if (r.status === "rejected") assert.equal(String(r.reason instanceof Error ? r.reason.message : r.reason), LIT_A_UNREACHABLE, "timeout failure literal preserved for every waiter");
+  }
+  assert.equal(stall.hits, 1, "single-flight: exactly ONE upstream attempt for 5 concurrent callers");
+});
+
+test("SEC-TIMEOUT-01 RED (body): headers then stalled body rejects within bound with unreadable literal (fetch-signal body governance)", async () => {
+  const file = path.join(await tmpDir(), "tokens.enc");
+  const stall = await startStallServer();
+  stall.setMode("body-stall");
+  mock();
+  agent?.enableNetConnect((h: string) => h.includes("127.0.0.1"));
+  const store = new TokenStore(file, KEY, { ...OAUTH, tokenUrl: stall.url });
+  await store.save(SUB_A, expired());
+  try {
+    const elapsed = await expectRejectWithinBound(store.getAccessToken(), LIT_B_UNREADABLE);
+    assert.ok(elapsed >= 9_000 && elapsed < WATCHDOG_MS, `body-stall abort must fire at the spec bound (elapsed ${elapsed}ms)`);
+    assert.equal(stall.hits, 1, "exactly one body-stall attempt dispatched");
+  } finally { await stall.close(); }
 });

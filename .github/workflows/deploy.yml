@@ -57,8 +57,15 @@ jobs:
             npm run build
             npm run gate:bundle && npm run gate:cdn
             sudo -n systemctl restart drivejuke   # critic B-a: scoped NOPASSWD sudoers (Gate 0 item 21) — no password prompt, no TTY hang
-            for i in $(seq 1 30); do curl -sf --max-time 5 http://127.0.0.1:3003/healthz && break; sleep 1; done
-            if ! curl -sf --max-time 5 http://127.0.0.1:3003/healthz >/dev/null; then
+            for i in $(seq 1 30); do
+              body=$(curl -s --max-time 5 -w '\n%{http_code}' http://127.0.0.1:3004/healthz 2>/dev/null || true)
+              code=$(printf '%s' "$body" | tail -n 1)
+              if [ "$code" = "200" ] && printf '%s' "$body" | grep -q '"ok":true'; then break; fi
+              sleep 1
+            done
+            body=$(curl -s --max-time 5 -w '\n%{http_code}' http://127.0.0.1:3004/healthz 2>/dev/null || true)
+            code=$(printf '%s' "$body" | tail -n 1)
+            if ! [ "$code" = "200" ] || ! printf '%s' "$body" | grep -q '"ok":true'; then
               if [ -n "$PREV_SHA" ]; then  # critic M-a: rollback-on-health-failure (skipped on first deploy — PREV_SHA empty)
                 git reset --hard "$PREV_SHA"
                 npm ci

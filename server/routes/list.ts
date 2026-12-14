@@ -64,12 +64,12 @@ export function handleList(deps: { getAccessToken?: GetAccessToken }): (req: Req
     let token: string;
     try { token = await deps.getAccessToken(); } catch (err) { log.warn("list_token_failed", { reason: err instanceof Error ? err.message : String(err) }); res.status(401).json({ error: "AUTH_REQUIRED" }); return; } // fail closed, ZERO upstream
     let up: Response;
-    try { up = await fetch(buildListUrl(cfg, opts), { headers: { authorization: `Bearer ${token}` } }); } catch (err) { log.warn("list_upstream_failed", { reason: err instanceof Error ? err.message : String(err) }); res.status(502).json({ error: "UPSTREAM_ERROR" }); return; }
+    try { up = await fetch(buildListUrl(cfg, opts), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) }); } catch (err) { log.warn("list_upstream_failed", { reason: err instanceof Error ? err.message : String(err) }); res.status(502).json({ error: "UPSTREAM_ERROR" }); return; }
     if (up.status === 401) {
       // M4 mirror: exactly ONE silent retry — the SECOND getAccessToken() call (H-01 single-flight bounds it, no stampede); success ⇒ listing, persistent 401/refresh failure ⇒ 401 AUTH_REQUIRED (T7 sign-in vocab), NEVER a retry loop.
       try { await up.body?.cancel(); } catch (err) { log.warn("list_discard_failed", { reason: err instanceof Error ? err.message : String(err) }); }
       try { token = await deps.getAccessToken(); } catch (err) { log.warn("list_token_failed", { reason: err instanceof Error ? err.message : String(err) }); res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
-      try { up = await fetch(buildListUrl(cfg, opts), { headers: { authorization: `Bearer ${token}` } }); } catch (err) { log.warn("list_upstream_failed", { reason: err instanceof Error ? err.message : String(err) }); res.status(502).json({ error: "UPSTREAM_ERROR" }); return; }
+      try { up = await fetch(buildListUrl(cfg, opts), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) }); } catch (err) { log.warn("list_upstream_failed", { reason: err instanceof Error ? err.message : String(err) }); res.status(502).json({ error: "UPSTREAM_ERROR" }); return; }
       if (up.status === 401) { try { await up.body?.cancel(); } catch (err) { log.warn("list_discard_failed", { reason: err instanceof Error ? err.message : String(err) }); } res.status(401).json({ error: "AUTH_REQUIRED" }); return; }
     }
     if (up.status < 200 || up.status >= 300) {

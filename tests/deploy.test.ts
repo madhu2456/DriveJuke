@@ -1,18 +1,27 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+// Step 6: literals moved to the canonical .com host + NEWPORT 3004 (Steps 12/13/15 planned reds). The .com.conf is
+// read lazily (empty string until Step 12 creates it) so each vhost literal fails on its own assertion with clear
+// attribution instead of an ENOENT module-load crash that would suppress every other deploy test. Step 12 must
+// create deploy/nginx/drivejuke.madhudadi.com.conf for the file to load green. D4b-block below carries the NEWPORT/
+// .com strict-healthz contract (supersedes the old curl-shape pins). The pre-existing D5-appended test at file end is preserved.
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const conf = readFileSync(join(ROOT, "deploy/nginx/drivejuke.madhudadi.in.conf"), "utf8");
+const confPath = join(ROOT, "deploy/nginx/drivejuke.madhudadi.com.conf");
+const conf = existsSync(confPath) ? readFileSync(confPath, "utf8") : "";
 const unit = readFileSync(join(ROOT, "deploy/systemd/drivejuke.service"), "utf8");
 const flow = readFileSync(join(ROOT, ".github/workflows/deploy.yml"), "utf8");
 const times = (s: string, t: string): number => s.split(t).length - 1;
 
 test("D4a vhost literals: server_name, 1m body cap, authlimit, acme, TLS, loopback proxy", () => {
-  for (const lit of ["server_name drivejuke.madhudadi.in", "client_max_body_size 1m", "limit_req zone=authlimit", "location /api/auth/", "proxy_buffering off", "X-Forwarded-For", "X-Forwarded-Proto", "root /var/www/certbot", "ssl_certificate "]) assert.ok(conf.includes(lit), `conf missing: ${lit}`);
-  assert.equal(times(conf, "proxy_pass http://127.0.0.1:3003;"), 2, "slash-protection: both locations proxy verbatim to 127.0.0.1:3003 with NO URI path (C.8)");
+  for (const lit of ["server_name drivejuke.madhudadi.com", "client_max_body_size 1m", "limit_req zone=authlimit", "location /api/auth/", "proxy_buffering off", "X-Forwarded-For", "X-Forwarded-Proto", "root /var/www/certbot", "ssl_certificate "]) assert.ok(conf.includes(lit), `conf missing: ${lit}`);
+  assert.equal(times(conf, "server_name drivejuke.madhudadi.com"), 2, "server_name literal in BOTH server blocks, canonical .com only (no simultaneous .in+.com)");
+  assert.equal(times(conf, "proxy_pass http://127.0.0.1:3004;"), 2, "slash-protection: both locations proxy verbatim to 127.0.0.1:3004 (NEWPORT) with NO URI path (C.8)");
+  assert.ok(!conf.includes("madhudadi.in"), "zero .in residue in the renamed vhost");
+  assert.ok(!conf.includes("127.0.0.1:3003"), "zero 3003 residue: chatbot port never reused");
   assert.ok(!conf.includes("0.0.0.0") && !unit.includes("0.0.0.0"), "file-wide negative: no 0.0.0.0 in vhost or unit");
 });
 
@@ -51,7 +60,13 @@ test("D4a workflow invariants (2/2): sudo -n, bootstrap, healthz, build->gates->
   const curls = flow.split("\n").filter((l) => l.includes("curl"));
   assert.equal(curls.length, 2, "healthz poll + final health check");
   assert.ok(curls.every((l) => l.includes("--max-time 5") && l.includes("/healthz")), "both healthz curls carry --max-time 5");
-  assert.ok(flow.includes("if ! curl") && flow.includes("/healthz >/dev/null"), "healthz final assert gates rollback");
+  // Step 6 strict healthz (supersedes old curl-shape pins): HTTP 200 AND ok:true body, fail on 3xx.
+  assert.ok(flow.includes('"ok":true'), "workflow must assert the ok:true body literal (identity, not mere reachability)");
+  assert.ok(flow.includes("%{http_code}"), "workflow must capture %{http_code} for the 200-equality shape");
+  assert.ok(flow.includes('"200"'), "workflow must require HTTP 200 equality (3xx incl. 307 fails)");
+  assert.equal(times(flow, "http://127.0.0.1:3004/healthz"), 2, "both healthz curls target NEWPORT 3004");
+  assert.ok(!curls.some((l) => l.includes("curl -sf") && l.includes("/healthz")), "NO bare curl -sf healthz acceptance line (307 false-green)");
+  assert.ok(flow.includes("if !") && flow.includes("/healthz"), "healthz final assert gates rollback");
   assert.ok(flow.includes("fingerprint"), "host-key fingerprint note present");
   assert.ok(flow.indexOf("npm run build") < flow.indexOf("gate:bundle") && flow.indexOf("gate:bundle") < flow.indexOf("gate:cdn") && flow.indexOf("gate:cdn") < flow.indexOf("sudo -n systemctl restart drivejuke"), "order: build -> BOTH gates -> restart (restart target contains drivejuke)");
   assert.ok(flow.includes("cd /opt/driveplayer") && unit.includes("WorkingDirectory=/opt/driveplayer"), "workflow cd matches unit WorkingDirectory=/opt/driveplayer");
@@ -65,7 +80,9 @@ const doc = readFileSync(join(ROOT, "docs/deploy.md"), "utf8");
 const SUDOERS = "madhu ALL=(root) NOPASSWD: /usr/bin/systemctl restart drivejuke, /usr/bin/systemctl reload nginx";
 
 test("D4b anchors: docs/deploy.md carries every D4b Symbol-Signature literal", () => {
-  for (const lit of ["152.53.254.183", "/etc/nginx/sites-available/drivejuke.madhudadi.in", "client_max_body_size 1m", "limit_req zone=authlimit", "proxy_buffering off", "Full (strict)", "v24.14.1", "Restart=on-failure", "NODE_ENV=production", "mode 600", "PORT=3003", "PUBLIC_ORIGIN=https://drivejuke.madhudadi.in", "OWNER_EMAIL", "BUNDLE_GATE_BYTES=153600", "https://drivejuke.madhudadi.in/api/auth/callback", "nginx -t", "systemd-analyze verify", "/?auth_error=forbidden", "access restricted — invite-only", "redirect_uri=[^&]*", "copy-model", "planner amendment", "curl --resolve", "SSH_PRIVATE_KEY", "workflow_dispatch", "git init", "https://github.com/madhu2456/DriveJuke.git", "NOPASSWD", "/etc/sudoers.d/drivejuke", "visudo -cf", "sudo -n", "fingerprint", "npm ci", "npm run build", "npm run gate:bundle", "npm run gate:cdn", "USER-EXECUTED"]) assert.ok(doc.includes(lit), `deploy.md missing: ${lit}`);
+  for (const lit of ["152.53.254.183", "/etc/nginx/sites-available/drivejuke.madhudadi.com", "client_max_body_size 1m", "limit_req zone=authlimit", "proxy_buffering off", "Full (strict)", "v24.14.1", "Restart=on-failure", "NODE_ENV=production", "mode 600", "PORT=3004", "PUBLIC_ORIGIN=https://drivejuke.madhudadi.com", "OWNER_EMAIL", "BUNDLE_GATE_BYTES=153600", "https://drivejuke.madhudadi.com/api/auth/callback", "nginx -t", "systemd-analyze verify", "/?auth_error=forbidden", "access restricted — invite-only", "redirect_uri=[^&]*", "copy-model", "planner amendment", "curl --resolve", "SSH_PRIVATE_KEY", "workflow_dispatch", "git init", "https://github.com/madhu2456/DriveJuke.git", "NOPASSWD", "/etc/sudoers.d/drivejuke", "visudo -cf", "sudo -n", "fingerprint", "npm ci", "npm run build", "npm run gate:bundle", "npm run gate:cdn", "USER-EXECUTED"]) assert.ok(doc.includes(lit), `deploy.md missing: ${lit}`);
+  assert.ok(!doc.includes("drivejuke.madhudadi.in"), "zero .in residue in docs/deploy.md (single canonical .com)");
+  assert.ok(!doc.includes("PORT=3003"), "zero PORT=3003 residue in docs/deploy.md");
 });
 
 test("D4b structure: Gate 0 = 21 numbered points, 9 ops items in order, npm chain order, NO --watch only", () => {
@@ -85,7 +102,8 @@ test("D4b structure: Gate 0 = 21 numbered points, 9 ops items in order, npm chai
 test("D4b DoD: secret sweep 0, silent-boot-green cites, staging warning, boxed F2 warning", () => {
   assert.equal((doc.match(/(DP_SESSION_KEY|DRIVEJUKE_TOKEN_KEY|GOOGLE_CLIENT_SECRET)=[A-Za-z0-9+/]/g) ?? []).length, 0, "secret sweep: no key=value material in runbook");
   assert.ok(doc.includes("static.ts:13-15") && doc.includes("healthz.ts:7") && doc.includes("gates are the health signal"), "silent-boot-green failure mode documented (static.ts:13-15 / healthz.ts:7 / gates are the health signal)");
-  assert.ok(doc.includes("NO `.gitignore`") && doc.includes("explicit-path staging is mandatory"), "staging-discipline / no-.gitignore warning present");
+  assert.ok(!doc.includes("NO `.gitignore` exists") && doc.includes("explicit-path staging is mandatory"), "Step 6/9: .gitignore now ships (SEC-STAGING-01); explicit-path staging remains mandatory");
+  assert.ok(doc.includes(".gitignore"), "runbook must reference the shipped .gitignore");
   const edge = doc.slice(doc.indexOf("## Edge/TLS notes"));
   assert.ok(edge.includes("Flexible") && edge.includes("infinite"), "boxed Flexible-loop warning co-occurs in the Edge/TLS section");
 });
@@ -93,6 +111,16 @@ test("D4b DoD: secret sweep 0, silent-boot-green cites, staging warning, boxed F
 test("D4b cross-artifact: exact sudoers rule, first-deploy clone commands, healthz parity, secret names by name only", () => {
   assert.ok(doc.includes(SUDOERS), "Gate 0 item 21: exact scoped NOPASSWD rule");
   assert.ok(doc.includes("git remote add origin https://github.com/madhu2456/DriveJuke.git") && doc.includes("git checkout -B main origin/main"), "first-deploy clone/bootstrap commands present");
-  assert.ok(doc.includes("http://127.0.0.1:3003/healthz") && flow.includes("http://127.0.0.1:3003/healthz"), "healthz path runbook <-> workflow parity (app route GET /healthz)");
+  assert.ok(doc.includes("http://127.0.0.1:3004/healthz") && flow.includes("http://127.0.0.1:3004/healthz"), "healthz path runbook <-> workflow parity at NEWPORT 3004 (app route GET /healthz)");
   for (const s of ["SSH_PRIVATE_KEY", "SERVER_HOST", "SERVER_USER"]) assert.ok(doc.includes(s), `secret name missing: ${s}`);
+});
+
+const setup = readFileSync(join(ROOT, "docs/setup.md"), "utf8");
+
+test("D5 anchors: docs/setup.md duality + privacy qualification + register write-back literals", () => {
+  assert.ok(setup.includes("PUBLIC_ORIGIN"), "setup.md missing PUBLIC_ORIGIN (L12 env keys + duality)");
+  assert.ok(times(setup, "OWNER_EMAIL") >= 2, `setup.md OWNER_EMAIL count ${times(setup, "OWNER_EMAIL")} < 2 (env inventory + F3 privacy/erasure)`);
+  assert.ok(setup.includes("trust proxy"), "setup.md missing P2 no-trust-proxy revisit trigger");
+  assert.ok(setup.includes("no-reverse-proxy-v1"), "setup.md missing literal superseded token no-reverse-proxy-v1");
+  assert.ok(setup.includes("proxy_pass"), "setup.md missing live verbatim proxy_pass rule");
 });

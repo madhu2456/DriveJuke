@@ -16,7 +16,7 @@
     "express": "^5",
     "linkedom": "^0.18",
     "plyr": "^3",
-    "undici": "7.29.1"
+    "undici": "7.30.5"
   },
   "devDependencies": {
     "@types/express": "^5",

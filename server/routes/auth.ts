@@ -63,7 +63,7 @@ export function createAuthRouter(deps: { cfg: AppConfig; tokenStore: TokenStore 
     const verifier = readCookie(req.headers.cookie, "dp_pkce");
     if (!verifier) { clearOAuthCookies(res, FLAGS); res.status(400).json({ error: "PKCE_REQUIRED" }); return; }
     const body = new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, grant_type: "authorization_code", code: typeof req.query.code === "string" ? req.query.code : "", code_verifier: verifier, redirect_uri: cfg.redirectUri });
-    const upstream = await fetch(cfg.googleTokenUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body }).catch(() => null);
+    const upstream = await fetch(cfg.googleTokenUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: AbortSignal.timeout(10_000) }).catch(() => null);
     const parsed = upstream ? ((await upstream.json().catch(() => null)) as { access_token?: string; refresh_token?: string; expires_in?: number; id_token?: string } | null) : null;
     const claims = parsed?.id_token ? decodeClaims(parsed.id_token) : null;
     // NEW-03(a) validate-before-save: ok status AND id_token AND extracted sub precede save (sub lives in id_token ⇒ proof-of-order); non-2xx/5xx/missing id_token ⇒ graceful 401-class abort: ZERO saves, no dp_session, no 302, no crash.

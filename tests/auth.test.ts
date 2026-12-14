@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
@@ -359,4 +360,92 @@ test("T12-D3 (F5 fail-closed): dropped app.set('ownerEmail') ⇒ 403-for-all, NE
   assert.equal(nexted, false, "R6: a missing ownerEmail registry key must NOT fall through (today: silent bypass — the owner!==undefined loophole shape)");
   assert.equal(code, 403, "R6: fail-closed ⇒ 403 for EVERY session when the key is absent");
   assert.deepEqual(body, { error: "FORBIDDEN" }, "R6: 403 FORBIDDEN envelope");
+});
+
+// --- Step 6 (SEC-TIMEOUT-01) RED: stalled callback exchange (real loopback stall server; GOOGLE_API_BASE seam) ---
+const AUTH_BOUND_MS = 10_000;
+const AUTH_WATCHDOG_MS = AUTH_BOUND_MS + 3_000;
+interface SwapServer { url: string; hits: number; setMode: (m: "headers-stall" | "body-stall" | "ok") => void; close: () => Promise<void> }
+async function startSwapServer(): Promise<SwapServer> {
+  let hits = 0;
+  let mode: "headers-stall" | "body-stall" | "ok" = "headers-stall";
+  const srv = createHttpServer((req, res) => {
+    hits++;
+    req.resume();
+    if (mode === "headers-stall") return;
+    if (mode === "body-stall") { res.writeHead(200, { "content-type": "application/json" }); res.write('{"access_token":"ya29.x"'); return; }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(goodBody());
+  });
+  srv.listen(0, "127.0.0.1");
+  await once(srv, "listening");
+  const port = (srv.address() as AddressInfo).port;
+  return { url: `http://127.0.0.1:${port}`, get hits() { return hits; }, setMode: (m) => { mode = m; }, close: async () => { srv.closeAllConnections(); await new Promise<void>((r) => srv.close(() => r())); } };
+}
+async function startStallApp(swap: SwapServer): Promise<string> {
+  saves.length = 0; hits.length = 0; saved.length = 0;
+  const cfg = loadConfig(env({ GOOGLE_API_BASE: swap.url }));
+  const tokenStore = {
+    save: async (sub: string, t?: { refresh_token?: string }) => { saves.push({ sub }); saved.push({ sub, refresh_token: t?.refresh_token ?? "" }); },
+    clear: async (): Promise<void> => {},
+    getAccessToken: async (): Promise<string> => "unused",
+    getRefreshToken: async (): Promise<string | null> => null,
+  } as unknown as TokenStore;
+  const a = new MockAgent();
+  a.enableNetConnect((h: string) => h.includes("127.0.0.1")); // loopback passthrough (app + stall server); non-loopback hard-fails
+  setGlobalDispatcher(a);
+  cleanups.push(() => a.close());
+  const app = createApp({ cfg, tokenStore });
+  const s = app.listen(0, "127.0.0.1");
+  cleanups.push(() => new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); }));
+  await once(s, "listening");
+  return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+}
+// Client fetch carries a test-side AbortController fired AT the watchdog so teardown can destroy the client
+// socket after the red verdict. The server has no timeout pre-fix, so the verdict is still the watchdog.
+async function callbackWithinBound(base: string, cookie: string, state: string, ms: number): Promise<{ status: number; body: string; elapsed: number; setCookies: string[] }> {
+  const t0 = Date.now();
+  const ac = new AbortController();
+  const work = (async (): Promise<{ status: number; body: string; setCookies: string[] }> => { const r = await fetch(`${base}/api/auth/callback?state=${state}&code=x`, { headers: { cookie }, signal: ac.signal, redirect: "manual" }); return { status: r.status, body: await r.text(), setCookies: r.headers.getSetCookie() }; })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watchdog = new Promise<never>((_res, rej) => { timer = setTimeout(() => { ac.abort(); rej(new Error("WATCHDOG_TIMEOUT")); }, ms); });
+  try { const out = await Promise.race([work, watchdog]); return { ...out, elapsed: Date.now() - t0 }; }
+  finally { if (timer) clearTimeout(timer); void work.catch(() => undefined); }
+}
+test("SEC-TIMEOUT-01 RED (callback, headers-stall): stalled exchange fails within 10s bound with 401 TOKEN_EXCHANGE_FAILED, zero saves, no dp_session", async () => {
+  const swap = await startSwapServer();
+  try {
+    const base = await startStallApp(swap);
+    const l = await login(base);
+    let out: { status: number; body: string; elapsed: number; setCookies: string[] } | null = null;
+    let wd = false;
+    try { out = await callbackWithinBound(base, l.cookie, l.state, AUTH_WATCHDOG_MS); } catch (e) { wd = String(e).includes("WATCHDOG_TIMEOUT"); }
+    assert.ok(!wd && out !== null, `stalled callback exchange must settle within the ${AUTH_WATCHDOG_MS}ms watchdog (hang proves no per-attempt timeout)`);
+    assert.ok(out!.elapsed >= 9_000 && out!.elapsed < AUTH_WATCHDOG_MS, `abort at spec bound, not instantly (elapsed ${out!.elapsed}ms)`);
+    assert.equal(out!.status, 401, "stall maps to the preserved 401 TOKEN_EXCHANGE_FAILED path");
+    assert.deepEqual(JSON.parse(out!.body), { error: "TOKEN_EXCHANGE_FAILED" }, "401 body is exactly {error:TOKEN_EXCHANGE_FAILED}");
+    assert.equal(out!.setCookies.some((c) => c.startsWith("dp_session=")), false, "no dp_session Set-Cookie on the stalled-exchange failure path (REV-TIMEOUT-01/C1)");
+    assert.ok(out!.setCookies.some((c) => c.startsWith("dp_state=") && /(?:Max-Age=0\b|Expires=[^;]*1970)/i.test(c)), "failure path clears dp_state (clearOAuthCookies, auth.ts failure branch)");
+    assert.ok(out!.setCookies.some((c) => c.startsWith("dp_pkce=") && /(?:Max-Age=0\b|Expires=[^;]*1970)/i.test(c)), "failure path clears dp_pkce");
+    assert.equal(saves.length, 0, "zero token saves on stall (validate-before-save preserved)");
+    assert.equal(swap.hits, 1, "exactly one exchange dispatch — NO retry (auth code is single-use)");
+  } finally { await swap.close(); }
+});
+test("SEC-TIMEOUT-01 RED (callback, body-stall): headers then stalled body fails within bound with 401 TOKEN_EXCHANGE_FAILED, zero saves, no dp_session (fetch-signal body governance)", async () => {
+  const swap = await startSwapServer();
+  swap.setMode("body-stall");
+  try {
+    const base = await startStallApp(swap);
+    const l = await login(base);
+    let out: { status: number; body: string; elapsed: number; setCookies: string[] } | null = null;
+    let wd = false;
+    try { out = await callbackWithinBound(base, l.cookie, l.state, AUTH_WATCHDOG_MS); } catch (e) { wd = String(e).includes("WATCHDOG_TIMEOUT"); }
+    assert.ok(!wd && out !== null, "body-stalled exchange must settle within watchdog (hang disproves governance — return to architect, no silent second timer)");
+    assert.ok(out!.elapsed >= 9_000 && out!.elapsed < AUTH_WATCHDOG_MS, `body abort at spec bound (elapsed ${out!.elapsed}ms)`);
+    assert.equal(out!.status, 401, "body stall maps to the preserved 401 path (upstream.json() abort => null => TOKEN_EXCHANGE_FAILED)");
+    assert.deepEqual(JSON.parse(out!.body), { error: "TOKEN_EXCHANGE_FAILED" });
+    assert.equal(out!.setCookies.some((c) => c.startsWith("dp_session=")), false, "no dp_session Set-Cookie on the body-stall failure path (REV-TIMEOUT-01/C1)");
+    assert.equal(saves.length, 0, "zero saves on body stall");
+    assert.equal(swap.hits, 1, "exactly one exchange dispatch — no retry");
+  } finally { await swap.close(); }
 });

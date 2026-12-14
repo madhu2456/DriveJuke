@@ -159,6 +159,7 @@ export class TokenStore {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body,
+        signal: AbortSignal.timeout(10_000),
       });
     } catch {
       throw new Error("UPSTREAM_ERROR: token endpoint unreachable"); // transient class: tokens KEPT
