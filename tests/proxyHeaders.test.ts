@@ -151,14 +151,29 @@ test("M-06: upstream request is logged through the logger, yet the Authorization
   const lines: string[] = [];
   const ow = process.stdout.write;
   const ew = process.stderr.write;
-  const grab = (c: unknown): boolean => { lines.push(String(c)); return true; };
-  process.stdout.write = grab as unknown as typeof process.stdout.write;
-  process.stderr.write = grab as unknown as typeof process.stderr.write;
+  // S1 fix: capture ONLY logger-shaped JSON lines (server/logger.ts default sink writes
+  // one JSON object per call via process.stdout.write); pass every other write (e.g. the
+  // runner's TAP verdict for a neighbouring test, flushed during this fetch window)
+  // straight through to the original writer, so no TAP verdict can be swallowed.
+  const isLogLine = (c: unknown): boolean => {
+    try {
+      const o = JSON.parse(String(c).trim()) as Record<string, unknown>;
+      return typeof o?.event === "string" && typeof o?.level === "string";
+    } catch { return false; }
+  };
+  const wrap = (bound: typeof process.stdout.write): typeof process.stdout.write =>
+    ((chunk: unknown, ...rest: unknown[]) => {
+      if (isLogLine(chunk)) { lines.push(String(chunk)); return true; }
+      return (bound as unknown as (...args: unknown[]) => boolean)(chunk, ...rest);
+    }) as unknown as typeof process.stdout.write;
+  process.stdout.write = wrap(ow.bind(process.stdout));
+  process.stderr.write = wrap(ew.bind(process.stderr) as unknown as typeof process.stdout.write);
   let r: Response;
   try { r = await fetch(`${base}/api/files/${ID}`, { headers: { cookie } }); }
   finally { process.stdout.write = ow; process.stderr.write = ew; }
   const all = lines.join("");
   assert.equal(r.status, 200, "control: proxied request succeeded while logs were captured");
+  assert.ok(all.includes("proxy_upstream"), "M-06: upstream request was logged (captured logger line present)");
   assert.ok(!all.includes(TOK), "M-06: the access-token value must never reach the log");
   assert.ok(!all.includes(`Bearer ${TOK}`), "M-06: the Authorization header value must never reach the log");
 });

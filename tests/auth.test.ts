@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
@@ -11,6 +11,7 @@ import type { Request, Response as ExpressResponse } from "express";
 import { Agent, MockAgent, setGlobalDispatcher } from "undici";
 import { createApp } from "../server/app.ts";
 import { loadConfig } from "../server/config.ts";
+import { clearJwksCache } from "../server/jwks.ts";
 import { requireAuth } from "../server/middleware/requireAuth.ts";
 import { clearOAuthCookies } from "../server/routes/auth.ts";
 import { signSession } from "../server/session.ts";
@@ -21,14 +22,25 @@ const TOKEN_ORIGIN = "http://mock.oauth.test"; // non-default GOOGLE_API_BASE �
 const REDIRECT_URI = "http://localhost:3000/api/auth/callback"; // m14 (PORT=3000 pinned)
 const EMAIL = "decoded.user@example.test"; // exists ONLY inside the mocked id_token payload (H-08 decode proof)
 const SUB = "sub-123";
+// C-06: id_token is now a REAL RS256 JWS signed by a locally-generated keypair; the mock JWKS is served
+// at TOKEN_ORIGIN /oauth2/v3/certs (cfg.googleJwksUrl non-default seam) with cache-control: no-store.
+const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const JWKS_KID = "test-key";
+const JWKS = JSON.stringify({ keys: [{ kty: "RSA", kid: JWKS_KID, alg: "RS256", use: "sig", ...(publicKey.export({ format: "jwk" }) as { n: string; e: string }) }] });
+const b64u = (s: string | Buffer): string => Buffer.from(s).toString("base64url");
+const idToken = (sub: string, email: string): string => {
+  const head = b64u(JSON.stringify({ alg: "RS256", kid: JWKS_KID }));
+  const body = b64u(JSON.stringify({ sub, email, iss: "https://accounts.google.com", aud: "cid", exp: Math.floor(Date.now() / 1000) + 600 }));
+  return `${head}.${body}.${b64u(createSign("RSA-SHA256").update(`${head}.${body}`).sign(privateKey))}`;
+};
 function env(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return { PATH: process.env.PATH, HOME: process.env.HOME, DP_SESSION_KEY: KEY.toString("base64"), DRIVEJUKE_TOKEN_KEY: KEY.toString("base64"), PORT: "3000", GOOGLE_CLIENT_ID: "cid", GOOGLE_CLIENT_SECRET: "csec", GOOGLE_API_BASE: TOKEN_ORIGIN, ...overrides };
 }
-const idToken = (sub: string, email: string): string => `e30.${Buffer.from(JSON.stringify({ sub, email })).toString("base64url")}.sig`;
 const goodBody = (): string => JSON.stringify({ access_token: "ya29.t", refresh_token: "rt-t", expires_in: 3600, id_token: idToken(SUB, EMAIL) });
 
 // undici fetch: redirect:"manual" returns the real 3xx + headers, and an explicit Cookie header passes through (probed).
 const get = (base: string, p = "", headers: Record<string, string> = {}): Promise<Response> => fetch(`${base}${p}`, { headers, redirect: "manual" });
+const post = (base: string, p = "", headers: Record<string, string> = {}): Promise<Response> => fetch(`${base}${p}`, { method: "POST", headers, redirect: "manual" });
 const setCookieOf = (r: Response, n: string): string | undefined => r.headers.getSetCookie().find((c) => c.startsWith(`${n}=`));
 function cookiePair(r: Response, n: string): string { const c = setCookieOf(r, n); assert.ok(c, `response must set ${n}`); return c.slice(0, c.indexOf(";")); }
 const cookieVal = (r: Response, n: string): string => cookiePair(r, n).slice(n.length + 1);
@@ -38,7 +50,7 @@ const saves: Array<{ sub: string }> = []; // NEW-03(a) save-spy call log
 const saved: Array<{ sub: string; refresh_token: string }> = []; // F-1 save-payload spy (existing `saves` assertion untouched)
 const hits: Array<{ body: string }> = []; // captured token-exchange POST bodies
 const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); setGlobalDispatcher(new Agent()); });
+afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); clearJwksCache(); setGlobalDispatcher(new Agent()); });
 
 async function startApp(reply: { status?: number; body?: string } = {}, opts: { storedRefresh?: string | null; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   saves.length = 0; hits.length = 0; saved.length = 0;
@@ -54,6 +66,7 @@ async function startApp(reply: { status?: number; body?: string } = {}, opts: { 
   setGlobalDispatcher(a);
   cleanups.push(() => a.close());
   a.get(TOKEN_ORIGIN).intercept({ path: "/oauth2/token", method: "POST" }).reply((o) => { hits.push({ body: String(o.body) }); return { statusCode: reply.status ?? 200, data: reply.body ?? goodBody() }; });
+  a.get(TOKEN_ORIGIN).intercept({ path: "/oauth2/v3/certs", method: "GET" }).reply(200, JWKS, { headers: { "cache-control": "no-store" } }); // C-06 mock JWKS
   const app = createApp({ cfg, tokenStore });
   app.get("/api/_protected", requireAuth, (_req: Request, res: ExpressResponse) => { res.status(200).json({ ok: true }); });
   const s = app.listen(0, "127.0.0.1");
@@ -188,10 +201,15 @@ test("N-13/F5 carry-over: signed session with exp = now-1 → 401 AUTH_REQUIRED;
   assert.equal((await get(base, "/api/_protected")).status, 401, "missing cookie → 401");
 });
 
-test("C-12 logout clears dp_state/dp_pkce/dp_session; clearOAuthCookies clears exactly both OAuth cookies", async () => {
+test("C-19 logout is POST-only: POST clears dp_state/dp_pkce/dp_session, GET returns 405 (Allow: POST)", async () => {
   const base = await startApp();
   const l = await login(base);
-  const r = await get(base, "/api/auth/logout", { cookie: l.cookie });
+  const forbidden = await get(base, "/api/auth/logout", { cookie: l.cookie });
+  assert.equal(forbidden.status, 405, "C-19: GET logout must not mutate state — 405");
+  assert.equal(forbidden.headers.get("allow"), "POST", "405 advertises Allow: POST");
+  assert.equal(setCookieOf(forbidden, "dp_session"), undefined, "GET logout must clear nothing");
+  const r = await post(base, "/api/auth/logout", { cookie: l.cookie });
+  assert.equal(r.status, 204, "POST logout succeeds with 204");
   assertCleared(r, "dp_state");
   assertCleared(r, "dp_pkce");
   assertCleared(r, "dp_session");
@@ -199,6 +217,45 @@ test("C-12 logout clears dp_state/dp_pkce/dp_session; clearOAuthCookies clears e
   clearOAuthCookies({ clearCookie: (n: string) => { cleared.push(n); } } as unknown as ExpressResponse, { httpOnly: true, sameSite: "lax", path: "/", secure: false }); // B.4#6: flags arg pre-adapted (D3 F2-LOW tightens the param to required)
   assert.deepEqual(cleared.slice().sort(), ["dp_pkce", "dp_state"], "helper must clear BOTH OAuth cookies (dp_pkce was never cleared in v2)");
   assert.equal(cleared.length, 2, "helper touches no other cookies");
+});
+
+// --- C-06: id_token RS256 signature + iss/aud/exp verification (fail-closed) ---
+
+function forgeIdToken(overrides: { header?: Record<string, unknown>; claims?: Record<string, unknown>; signKey?: typeof privateKey; rawSig?: string }): string {
+  const head = b64u(JSON.stringify(overrides.header ?? { alg: "RS256", kid: JWKS_KID }));
+  const body = b64u(JSON.stringify({ sub: SUB, email: EMAIL, iss: "https://accounts.google.com", aud: "cid", exp: Math.floor(Date.now() / 1000) + 600, ...overrides.claims }));
+  const sig = overrides.rawSig ?? b64u(createSign("RSA-SHA256").update(`${head}.${body}`).sign(overrides.signKey ?? privateKey));
+  return `${head}.${body}.${sig}`;
+}
+
+test("C-06: invalid RS256 signature → 401-class, 0 saves, no dp_session (fail-closed)", async () => {
+  const bad = JSON.stringify({ access_token: "ya29.t", refresh_token: "rt-t", expires_in: 3600, id_token: forgeIdToken({ rawSig: b64u(Buffer.alloc(256, 1)) }) });
+  const base = await startApp({ body: bad });
+  const l = await login(base);
+  const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  assert.equal(r.status, 401, "forged signature must fail closed with graceful 401");
+  assert.equal(saves.length, 0, "no save without a verified id_token");
+  assert.equal(setCookieOf(r, "dp_session"), undefined, "no dp_session on bad signature");
+});
+
+test("C-06: wrong iss, wrong aud, expired exp → all fail closed (401-class, 0 saves)", async () => {
+  for (const claims of [{ iss: "https://evil.example" }, { aud: "other-client" }, { exp: Math.floor(Date.now() / 1000) - 10 }]) {
+    const body = JSON.stringify({ access_token: "ya29.t", refresh_token: "rt-t", expires_in: 3600, id_token: forgeIdToken({ claims }) });
+    const base = await startApp({ body });
+    const l = await login(base);
+    const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+    assert.equal(r.status, 401, `claims ${JSON.stringify(claims)} must fail closed`);
+    assert.equal(saves.length, 0, "zero saves for rejected claims");
+  }
+});
+
+test("C-06: wrong kid (unknown key) → fail closed 401", async () => {
+  const body = JSON.stringify({ access_token: "ya29.t", refresh_token: "rt-t", expires_in: 3600, id_token: forgeIdToken({ header: { alg: "RS256", kid: "rotated-away" } }) });
+  const base = await startApp({ body });
+  const l = await login(base);
+  const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  assert.equal(r.status, 401, "unknown kid must fail closed even after a forced refetch");
+  assert.equal(saves.length, 0, "zero saves for unknown kid");
 });
 
 // --- M-03 listener bind policy: 127.0.0.1 loopback only, never 0.0.0.0/:: ---
@@ -253,7 +310,22 @@ test("F-1(c): no refresh token anywhere → graceful access-only save + exactly 
   const l = await login(base);
   const lines: string[] = [];
   const ow = process.stdout.write;
-  process.stdout.write = ((chunk: unknown) => { lines.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  // S1 generalization (proxyHeaders pattern): capture ONLY logger-shaped JSON lines
+  // (server/logger.ts default sink writes one JSON object per call via process.stdout.write);
+  // pass every other write (e.g. the runner's TAP verdict for a neighbouring test, flushed
+  // during this fetch window) straight through to the original writer, so no TAP verdict can be swallowed.
+  const isLogLine = (c: unknown): boolean => {
+    try {
+      const o = JSON.parse(String(c).trim()) as Record<string, unknown>;
+      return typeof o?.event === "string" && typeof o?.level === "string";
+    } catch { return false; }
+  };
+  const wrap = (bound: typeof process.stdout.write): typeof process.stdout.write =>
+    ((chunk: unknown, ...rest: unknown[]) => {
+      if (isLogLine(chunk)) { lines.push(String(chunk)); return true; }
+      return (bound as unknown as (...args: unknown[]) => boolean)(chunk, ...rest);
+    }) as unknown as typeof process.stdout.write;
+  process.stdout.write = wrap(ow.bind(process.stdout));
   let r: Response;
   try { r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie }); }
   finally { process.stdout.write = ow; }
@@ -382,7 +454,7 @@ async function startSwapServer(): Promise<SwapServer> {
   const port = (srv.address() as AddressInfo).port;
   return { url: `http://127.0.0.1:${port}`, get hits() { return hits; }, setMode: (m) => { mode = m; }, close: async () => { srv.closeAllConnections(); await new Promise<void>((r) => srv.close(() => r())); } };
 }
-async function startStallApp(swap: SwapServer): Promise<string> {
+async function startStallApp(swap: { url: string }): Promise<string> { // url-only seam: SwapServer and the JWKS-stall rig below both satisfy it
   saves.length = 0; hits.length = 0; saved.length = 0;
   const cfg = loadConfig(env({ GOOGLE_API_BASE: swap.url }));
   const tokenStore = {
@@ -448,4 +520,116 @@ test("SEC-TIMEOUT-01 RED (callback, body-stall): headers then stalled body fails
     assert.equal(saves.length, 0, "zero saves on body stall");
     assert.equal(swap.hits, 1, "exactly one exchange dispatch — no retry");
   } finally { await swap.close(); }
+});
+
+// --- JWKS amendments RED (merged-tree remote-verbatim server/jwks.ts; developer amendments follow) ---
+// (a) JWKS fetch stall, (b) email_verified gate. RED now against verbatim jwks.ts (fetch at :28 has
+// NO signal; claims gates :51-56 never inspect email_verified); GREEN after developer adds the 10s
+// signal at jwks.ts:28 and the explicit-false email_verified rejection beside :53-56. Stall legs
+// reuse the Step 6 watchdog rig (callbackWithinBound, AUTH_BOUND_MS=10_000) with a 12s watchdog per
+// assignment (green leg settles ~10s and takes ~10s wall-clock; red leg costs the full watchdog).
+const JWKS_WATCHDOG_MS = 12_000;
+interface JwksStallServer { url: string; certsHits: number; tokenHits: number; close: () => Promise<void> }
+async function startJwksStallServer(mode: "headers-stall" | "body-stall"): Promise<JwksStallServer> {
+  let certsHits = 0;
+  let tokenHits = 0;
+  const srv = createHttpServer((req, res) => {
+    const pathname = (req.url ?? "").split("?")[0];
+    if (pathname === "/oauth2/v3/certs") {
+      certsHits++;
+      if (mode === "headers-stall") return; // accept and never respond headers
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.write('{\"keys\":[{\"kty\":\"RSA\"'); // headers + partial JSON body, no terminating chunk
+      return;
+    }
+    if (pathname === "/oauth2/token") {
+      tokenHits++;
+      req.resume();
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(goodBody()); // valid RS256 id_token (known kid, correct iss/aud/exp/sub) so execution reaches fetchJwks
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  srv.listen(0, "127.0.0.1");
+  await once(srv, "listening");
+  const port = (srv.address() as AddressInfo).port;
+  return { url: `http://127.0.0.1:${port}`, get certsHits() { return certsHits; }, get tokenHits() { return tokenHits; }, close: async () => { srv.closeAllConnections(); await new Promise<void>((r) => srv.close(() => r())); } };
+}
+test("JWKS RED (certs headers-stall): stalled JWKS fetch settles 401 TOKEN_EXCHANGE_FAILED within bound, certs hits==1, zero saves, no dp_session", async () => {
+  const stall = await startJwksStallServer("headers-stall");
+  try {
+    clearJwksCache();
+    const base = await startStallApp(stall);
+    const l = await login(base);
+    let out: { status: number; body: string; elapsed: number; setCookies: string[] } | null = null;
+    let wd = false;
+    try { out = await callbackWithinBound(base, l.cookie, l.state, JWKS_WATCHDOG_MS); } catch (e) { wd = String(e).includes("WATCHDOG_TIMEOUT"); }
+    assert.ok(!wd && out !== null, `JWKS headers-stall must settle within the ${JWKS_WATCHDOG_MS}ms watchdog (watchdog won => unbounded fetch in server/jwks.ts; certsHits=${stall.certsHits} tokenHits=${stall.tokenHits} saves=${saves.length})`);
+    assert.ok(out!.elapsed >= 9_000 && out!.elapsed < JWKS_WATCHDOG_MS, `JWKS abort at the 10s spec bound, not instantly (elapsed ${out!.elapsed}ms)`);
+    assert.equal(out!.status, 401, "JWKS stall maps to the preserved 401 TOKEN_EXCHANGE_FAILED path");
+    assert.deepEqual(JSON.parse(out!.body), { error: "TOKEN_EXCHANGE_FAILED" }, "401 body is exactly {error:TOKEN_EXCHANGE_FAILED}");
+    assert.equal(out!.setCookies.some((c) => c.startsWith("dp_session=")), false, "no dp_session Set-Cookie on the JWKS-stall failure path");
+    assert.equal(saves.length, 0, "zero token saves on JWKS stall (validate-before-save preserved)");
+    assert.equal(stall.certsHits, 1, "exactly one JWKS fetch — stall throws before any kid-miss refetch");
+    assert.equal(stall.tokenHits, 1, "exactly one token exchange — no retry (auth code is single-use)");
+  } finally { await stall.close(); }
+});
+test("JWKS RED (certs body-stall): headers then stalled JWKS body settles 401 within bound (fetch-signal governs res.json()), certs hits==1, zero saves", async () => {
+  const stall = await startJwksStallServer("body-stall");
+  try {
+    clearJwksCache();
+    const base = await startStallApp(stall);
+    const l = await login(base);
+    let out: { status: number; body: string; elapsed: number; setCookies: string[] } | null = null;
+    let wd = false;
+    try { out = await callbackWithinBound(base, l.cookie, l.state, JWKS_WATCHDOG_MS); } catch (e) { wd = String(e).includes("WATCHDOG_TIMEOUT"); }
+    assert.ok(!wd && out !== null, `JWKS body-stall must settle within the ${JWKS_WATCHDOG_MS}ms watchdog (watchdog won => the fetch signal does not govern res.json() on this leg; certsHits=${stall.certsHits} tokenHits=${stall.tokenHits} saves=${saves.length})`);
+    assert.ok(out!.elapsed >= 9_000 && out!.elapsed < JWKS_WATCHDOG_MS, `JWKS body abort at the 10s spec bound (elapsed ${out!.elapsed}ms)`);
+    assert.equal(out!.status, 401, "JWKS body stall maps to the preserved 401 path (aborted res.json() => null => JWKS_MALFORMED/FETCH_FAILED => 401)");
+    assert.deepEqual(JSON.parse(out!.body), { error: "TOKEN_EXCHANGE_FAILED" });
+    assert.equal(out!.setCookies.some((c) => c.startsWith("dp_session=")), false, "no dp_session Set-Cookie on the JWKS body-stall failure path");
+    assert.equal(saves.length, 0, "zero saves on JWKS body stall");
+    assert.equal(stall.certsHits, 1, "exactly one JWKS fetch — no kid-miss refetch after a thrown stall");
+    assert.equal(stall.tokenHits, 1, "exactly one token exchange — no retry");
+  } finally { await stall.close(); }
+});
+test("JWKS RED (email_verified=false boolean): otherwise-valid RS256 token rejected 401, zero saves, no dp_session (SEC-EMAILVER-01)", async () => {
+  const body = JSON.stringify({ access_token: "ya29.t", refresh_token: "rt-t", expires_in: 3600, id_token: forgeIdToken({ claims: { email_verified: false } }) });
+  const base = await startApp({ body });
+  const l = await login(base);
+  const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  assert.equal(r.status, 401, `email_verified=false must fail closed 401 with zero saves (observed status=${r.status} saves=${saves.length} — verbatim code saves+302)`);
+  assert.equal(saves.length, 0, "zero saves for an explicitly unverified email");
+  assert.equal(setCookieOf(r, "dp_session"), undefined, "no dp_session for email_verified=false");
+});
+test("JWKS RED (email_verified=\"false\" string): otherwise-valid RS256 token rejected 401, zero saves, no dp_session (SEC-EMAILVER-01)", async () => {
+  const body = JSON.stringify({ access_token: "ya29.t", refresh_token: "rt-t", expires_in: 3600, id_token: forgeIdToken({ claims: { email_verified: "false" } }) });
+  const base = await startApp({ body });
+  const l = await login(base);
+  const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  assert.equal(r.status, 401, `email_verified="false" must fail closed 401 with zero saves (observed status=${r.status} saves=${saves.length} — verbatim code saves+302)`);
+  assert.equal(saves.length, 0, "zero saves for string-\"false\" email_verified");
+  assert.equal(setCookieOf(r, "dp_session"), undefined, "no dp_session for email_verified=\"false\"");
+});
+test("JWKS GUARD (alg=HS256): non-RS256 header alg with non-empty signature segment -> 401, zero saves, no dp_session", async () => {
+  const tok = forgeIdToken({ header: { alg: "HS256", kid: JWKS_KID } });
+  assert.ok((tok.split(".")[2] ?? "").length > 0, "guard token must carry a non-empty signature segment (alg-pin path, not empty-segment path)");
+  const body = JSON.stringify({ access_token: "ya29.t", refresh_token: "rt-t", expires_in: 3600, id_token: tok });
+  const base = await startApp({ body });
+  const l = await login(base);
+  const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  assert.equal(r.status, 401, "non-RS256 alg must fail closed 401 (algorithm pinning at jwks.ts header gate)");
+  assert.equal(saves.length, 0, "zero saves for non-RS256 alg");
+  assert.equal(setCookieOf(r, "dp_session"), undefined, "no dp_session for HS256-headed token");
+});
+test("JWKS GUARD (array aud containing client id): -> 401 strict-equality rejection, zero saves, no dp_session", async () => {
+  const body = JSON.stringify({ access_token: "ya29.t", refresh_token: "rt-t", expires_in: 3600, id_token: forgeIdToken({ claims: { aud: ["cid", "other-client"] } }) });
+  const base = await startApp({ body });
+  const l = await login(base);
+  const r = await get(base, `/api/auth/callback?state=${l.state}&code=x`, { cookie: l.cookie });
+  assert.equal(r.status, 401, "array aud must fail closed 401 even when it contains the client id (strict string equality)");
+  assert.equal(saves.length, 0, "zero saves for array aud");
+  assert.equal(setCookieOf(r, "dp_session"), undefined, "no dp_session for array-aud token");
 });

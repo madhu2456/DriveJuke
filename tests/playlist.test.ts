@@ -93,7 +93,7 @@ function readMain(): string { // non-vacuity guard rides every source pin: doesN
   assert.ok(main.length >= 50, "src/main.ts is a real file (≥50 chars) — source-pin non-vacuity guard");
   return main;
 }
-function makeApi(ctl: ApiCtl): AuthApi { return { me: (): Promise<Session | null> => { ctl.calls += 1; return Promise.resolve(ctl.answer); } }; }
+function makeApi(ctl: ApiCtl): AuthApi { return { me: (): Promise<Session | null> => { ctl.calls += 1; return Promise.resolve(ctl.answer); }, logout: (): Promise<void> => Promise.resolve() }; }
 function track(p: Promise<Session>): { out: Outcome } { // handler attached IMMEDIATELY — no unhandled rejection window
   const box = { out: null as Outcome };
   void p.then((v) => { box.out = { ok: true, value: v }; }, (e) => { box.out = { ok: false, error: e }; });

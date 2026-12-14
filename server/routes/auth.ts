@@ -3,6 +3,7 @@ import { Router } from "express";
 import type { Response as ExpressResponse } from "express";
 import type { AppConfig } from "../config.ts";
 import { createLogger } from "../logger.ts";
+import { verifyIdToken } from "../jwks.ts";
 import { readCookie, requireAuth } from "../middleware/requireAuth.ts";
 import { signSession } from "../session.ts";
 import type { TokenPair, TokenStore } from "../tokenStore.ts";
@@ -20,15 +21,10 @@ export function clearOAuthCookies(res: ExpressResponse, flags: CookieFlags): voi
   res.clearCookie("dp_pkce", flags);
 }
 
-/** H-08 decode: id_token payload = base64url JSON, no JWT library. N-C14: signature verification is skipped deliberately (TLS straight from the default Google endpoint) — revisit triggers: docs/setup.md. */
-function decodeClaims(idToken: string): { sub?: string; email?: string } | null {
-  try {
-    // F-3: typeof-string guard INSIDE the try — a non-string id_token (wire-level type confusion) degrades to null → graceful 401-class, never an out-of-try throw (500).
-    if (typeof idToken !== "string") return null;
-    const seg = idToken.split(".")[1];
-    return seg ? JSON.parse(Buffer.from(seg, "base64url").toString("utf8")) as { sub?: string; email?: string } : null;
-  } catch { return null; }
-}
+/** C-06 remediation (replaces the old N-C14 "signature skipped deliberately" skip): the id_token RS256
+ * JWS is now verified against Google's JWKS (TLS from the default Google endpoint, C-06 seam in
+ * config.ts) with iss/aud/exp enforced — see server/jwks.ts for the documented trust decision.
+ * Verification is fail-closed: ANY mismatch (signature, iss, aud, exp, JWKS fetch failure) → null → 401-class. */
 
 export function createAuthRouter(deps: { cfg: AppConfig; tokenStore: TokenStore }): Router {
   const { cfg, tokenStore } = deps;
@@ -65,8 +61,8 @@ export function createAuthRouter(deps: { cfg: AppConfig; tokenStore: TokenStore 
     const body = new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, grant_type: "authorization_code", code: typeof req.query.code === "string" ? req.query.code : "", code_verifier: verifier, redirect_uri: cfg.redirectUri });
     const upstream = await fetch(cfg.googleTokenUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: AbortSignal.timeout(10_000) }).catch(() => null);
     const parsed = upstream ? ((await upstream.json().catch(() => null)) as { access_token?: string; refresh_token?: string; expires_in?: number; id_token?: string } | null) : null;
-    const claims = parsed?.id_token ? decodeClaims(parsed.id_token) : null;
-    // NEW-03(a) validate-before-save: ok status AND id_token AND extracted sub precede save (sub lives in id_token ⇒ proof-of-order); non-2xx/5xx/missing id_token ⇒ graceful 401-class abort: ZERO saves, no dp_session, no 302, no crash.
+    const claims = parsed?.id_token ? await verifyIdToken(parsed.id_token, cfg) : null;
+    // NEW-03(a) validate-before-save: ok status AND id_token AND VERIFIED sub precede save (C-06: sub is trusted only after RS256+iss+aud+exp verification). non-2xx/5xx/missing id_token ⇒ graceful 401-class abort: ZERO saves, no dp_session, no 302, no crash.
     if (!upstream?.ok || !parsed?.access_token || !claims?.sub) { clearOAuthCookies(res, FLAGS); res.status(401).json({ error: "TOKEN_EXCHANGE_FAILED" }); return; }
     // T12-D3 F16 insertion: allowlist choke BEFORE reuse-read/warn/save — non-owner gets ZERO side effects (no reuse-read, no warn, no save, no dp_session)
     if (cfg.ownerEmail !== "" && (claims.email ?? "") !== cfg.ownerEmail) {
@@ -89,7 +85,9 @@ export function createAuthRouter(deps: { cfg: AppConfig; tokenStore: TokenStore 
 
   router.get("/api/auth/me", requireAuth, (_req, res) => { res.json({ email: (res.locals.session as { email: string }).email }); });
 
-  router.get("/api/auth/logout", (_req, res) => { res.clearCookie("dp_session", FLAGS); clearOAuthCookies(res, FLAGS); res.status(204).end(); });
+  // C-19: logout mutates state (clears session + OAuth cookies) ⇒ POST only; GET returns 405 (Allow: POST).
+  router.post("/api/auth/logout", (_req, res) => { res.clearCookie("dp_session", FLAGS); clearOAuthCookies(res, FLAGS); res.status(204).end(); });
+  router.get("/api/auth/logout", (_req, res) => { res.setHeader("Allow", "POST"); res.status(405).json({ error: "METHOD_NOT_ALLOWED" }); });
 
   return router;
 }

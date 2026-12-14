@@ -41,9 +41,23 @@ async function captureLog<T>(fn: () => Promise<T>): Promise<{ value: T; lines: s
   const lines: string[] = [];
   const ow = process.stdout.write;
   const ew = process.stderr.write;
-  const grab = (chunk: unknown): boolean => { lines.push(String(chunk)); return true; };
-  process.stdout.write = grab as unknown as typeof process.stdout.write;
-  process.stderr.write = grab as unknown as typeof process.stderr.write;
+  // S1 generalization (proxyHeaders pattern): capture ONLY logger-shaped JSON lines
+  // (server/logger.ts default sink writes one JSON object per call via process.stdout.write);
+  // pass every other write (e.g. the runner's TAP verdict for a neighbouring test, flushed
+  // during this window) straight through to the original writer, so no TAP verdict can be swallowed.
+  const isLogLine = (c: unknown): boolean => {
+    try {
+      const o = JSON.parse(String(c).trim()) as Record<string, unknown>;
+      return typeof o?.event === "string" && typeof o?.level === "string";
+    } catch { return false; }
+  };
+  const wrap = (bound: typeof process.stdout.write): typeof process.stdout.write =>
+    ((chunk: unknown, ...rest: unknown[]) => {
+      if (isLogLine(chunk)) { lines.push(String(chunk)); return true; }
+      return (bound as unknown as (...args: unknown[]) => boolean)(chunk, ...rest);
+    }) as unknown as typeof process.stdout.write;
+  process.stdout.write = wrap(ow.bind(process.stdout));
+  process.stderr.write = wrap(ew.bind(process.stderr) as unknown as typeof process.stdout.write);
   try { return { value: await fn(), lines }; }
   finally { process.stdout.write = ow; process.stderr.write = ew; }
 }

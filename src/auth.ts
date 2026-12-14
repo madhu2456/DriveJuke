@@ -9,7 +9,7 @@ export function popupAuthError(search: string): string | null {
   return new URLSearchParams(search).get("auth_error") === "forbidden" ? AUTH_REJECTED_MSG : null;
 }
 export interface Session { email: string; } // exactly the /api/auth/me envelope (server/routes/auth.ts:79)
-export interface AuthApi { me(): Promise<Session | null>; } // null = 401/AUTH_REQUIRED behind the seam
+export interface AuthApi { me(): Promise<Session | null>; logout(): Promise<void>; } // null = 401/AUTH_REQUIRED behind the seam
 export interface AuthOpts { pollMs?: number; timeoutMs?: number; } // ALL optional — defaults 1000 ms / 30000 ms
 export interface PopupSeam { closed: boolean; location?: { search?: string } } // OPTIONAL location ⇒ existing node rigs ({ closed: false }) stay assignable — zero T10 pin flips
 export type AuthWin = EventTarget & { open(url: string): PopupSeam | null }; // node EventTarget + popup seam (T12-D3: location carries the rejection search)
