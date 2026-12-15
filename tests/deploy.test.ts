@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
 // attribution instead of an ENOENT module-load crash that would suppress every other deploy test. Step 12 must
 // create deploy/nginx/drivejuke.madhudadi.com.conf for the file to load green. D4b-block below carries the NEWPORT/
 // .com strict-healthz contract (supersedes the old curl-shape pins). The pre-existing D5-appended test at file end is preserved.
+// Direct-origin RED phase (SEC-DIRECT-01/02/03/05/06): pins below require the Spaceship-only vhost/docs state
+// (LE cert paths, origin STS without preload, limit_req_status 429, case-insensitive auth location, no Cloudflare
+// terms in runbooks). Failures are intended until devops (vhost) and content (docs) land their rewrites.
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const confPath = join(ROOT, "deploy/nginx/drivejuke.madhudadi.com.conf");
 const conf = existsSync(confPath) ? readFileSync(confPath, "utf8") : "";
@@ -16,13 +19,18 @@ const unit = readFileSync(join(ROOT, "deploy/systemd/drivejuke.service"), "utf8"
 const flow = readFileSync(join(ROOT, ".github/workflows/deploy.yml"), "utf8");
 const times = (s: string, t: string): number => s.split(t).length - 1;
 
-test("D4a vhost literals: server_name, 1m body cap, authlimit, acme, TLS, loopback proxy", () => {
-  for (const lit of ["server_name drivejuke.madhudadi.com", "client_max_body_size 1m", "limit_req zone=authlimit", "location /api/auth/", "proxy_buffering off", "X-Forwarded-For", "X-Forwarded-Proto", "root /var/www/certbot", "ssl_certificate "]) assert.ok(conf.includes(lit), `conf missing: ${lit}`);
+test("D4a vhost literals (direct-origin): server_name, 1m body cap, authlimit, acme, LE TLS, loopback proxy", () => {
+  for (const lit of ["server_name drivejuke.madhudadi.com", "client_max_body_size 1m", "limit_req zone=authlimit", "proxy_buffering off", "X-Forwarded-For", "X-Forwarded-Proto", "root /var/www/certbot", "ssl_certificate "]) assert.ok(conf.includes(lit), `conf missing: ${lit}`);
   assert.equal(times(conf, "server_name drivejuke.madhudadi.com"), 2, "server_name literal in BOTH server blocks, canonical .com only (no simultaneous .in+.com)");
   assert.equal(times(conf, "proxy_pass http://127.0.0.1:3004;"), 2, "slash-protection: both locations proxy verbatim to 127.0.0.1:3004 (NEWPORT) with NO URI path (C.8)");
   assert.ok(!conf.includes("madhudadi.in"), "zero .in residue in the renamed vhost");
   assert.ok(!conf.includes("127.0.0.1:3003"), "zero 3003 residue: chatbot port never reused");
   assert.ok(!conf.includes("0.0.0.0") && !unit.includes("0.0.0.0"), "file-wide negative: no 0.0.0.0 in vhost or unit");
+  // Direct-origin positive pins (SEC-DIRECT-01/02/05/06) — red until the vhost rewrite lands (devops-owned).
+  for (const lit of ["location ~* ^/api/auth/", "/etc/letsencrypt/live/drivejuke.madhudadi.com/fullchain.pem", "/etc/letsencrypt/live/drivejuke.madhudadi.com/privkey.pem", "Strict-Transport-Security", "max-age=63072000; includeSubDomains", "limit_req_status 429"]) assert.ok(conf.includes(lit), `conf missing direct-origin literal: ${lit}`);
+  assert.ok(!conf.includes("location /api/auth/ {"), "conf must not retain prefix-only auth location selection form: location /api/auth/ {");
+  assert.ok(!conf.includes("/etc/ssl/madhudadi.com"), "conf must not retain CF-era cert path: /etc/ssl/madhudadi.com");
+  assert.ok(!conf.includes("includeSubDomains; preload"), "conf STS value must not carry preload token: includeSubDomains; preload");
 });
 
 test("D4a provenance: all THREE artifact file-headers cite copy-model + G2-2 (M-2)", () => {
@@ -80,9 +88,11 @@ const doc = readFileSync(join(ROOT, "docs/deploy.md"), "utf8");
 const SUDOERS = "madhu ALL=(root) NOPASSWD: /usr/bin/systemctl restart drivejuke, /usr/bin/systemctl reload nginx";
 
 test("D4b anchors: docs/deploy.md carries every D4b Symbol-Signature literal", () => {
-  for (const lit of ["152.53.254.183", "/etc/nginx/sites-available/drivejuke.madhudadi.com", "client_max_body_size 1m", "limit_req zone=authlimit", "proxy_buffering off", "Full (strict)", "v24.14.1", "Restart=on-failure", "NODE_ENV=production", "mode 600", "PORT=3004", "PUBLIC_ORIGIN=https://drivejuke.madhudadi.com", "OWNER_EMAIL", "BUNDLE_GATE_BYTES=153600", "https://drivejuke.madhudadi.com/api/auth/callback", "nginx -t", "systemd-analyze verify", "/?auth_error=forbidden", "access restricted — invite-only", "redirect_uri=[^&]*", "copy-model", "planner amendment", "curl --resolve", "SSH_PRIVATE_KEY", "workflow_dispatch", "git init", "https://github.com/madhu2456/DriveJuke.git", "NOPASSWD", "/etc/sudoers.d/drivejuke", "visudo -cf", "sudo -n", "fingerprint", "npm ci", "npm run build", "npm run gate:bundle", "npm run gate:cdn", "USER-EXECUTED"]) assert.ok(doc.includes(lit), `deploy.md missing: ${lit}`);
+  for (const lit of ["152.53.254.183", "/etc/nginx/sites-available/drivejuke.madhudadi.com", "client_max_body_size 1m", "limit_req zone=authlimit", "proxy_buffering off", "v24.14.1", "Restart=on-failure", "NODE_ENV=production", "mode 600", "PORT=3004", "PUBLIC_ORIGIN=https://drivejuke.madhudadi.com", "OWNER_EMAIL", "BUNDLE_GATE_BYTES=153600", "https://drivejuke.madhudadi.com/api/auth/callback", "nginx -t", "systemd-analyze verify", "/?auth_error=forbidden", "access restricted — invite-only", "redirect_uri=[^&]*", "copy-model", "planner amendment", "curl --resolve", "SSH_PRIVATE_KEY", "workflow_dispatch", "git init", "https://github.com/madhu2456/DriveJuke.git", "NOPASSWD", "/etc/sudoers.d/drivejuke", "visudo -cf", "sudo -n", "fingerprint", "npm ci", "npm run build", "npm run gate:bundle", "npm run gate:cdn", "USER-EXECUTED"]) assert.ok(doc.includes(lit), `deploy.md missing: ${lit}`);
   assert.ok(!doc.includes("drivejuke.madhudadi.in"), "zero .in residue in docs/deploy.md (single canonical .com)");
   assert.ok(!doc.includes("PORT=3003"), "zero PORT=3003 residue in docs/deploy.md");
+  // Direct-origin anchors replacing the removed "Full (strict)" pin — red until the runbook rewrite lands (content-owned).
+  for (const lit of ["/etc/letsencrypt/live/drivejuke.madhudadi.com/fullchain.pem", "/etc/letsencrypt/live/drivejuke.madhudadi.com/privkey.pem", "Strict-Transport-Security", "max-age=63072000; includeSubDomains", "location ~* ^/api/auth/", "limit_req_status 429"]) assert.ok(doc.includes(lit), `deploy.md missing direct-origin literal: ${lit}`);
 });
 
 test("D4b structure: Gate 0 = 21 numbered points, 9 ops items in order, npm chain order, NO --watch only", () => {
@@ -97,15 +107,20 @@ test("D4b structure: Gate 0 = 21 numbered points, 9 ops items in order, npm chai
   }
   assert.ok(doc.indexOf("npm ci") < doc.indexOf("npm run build") && doc.indexOf("npm run build") < doc.indexOf("npm run gate:bundle") && doc.indexOf("npm run gate:bundle") < doc.indexOf("npm run gate:cdn"), "literal sequence npm ci -> npm run build -> npm run gate:bundle -> npm run gate:cdn");
   for (const line of doc.split("\n")) if (line.includes("--watch")) assert.ok(line.includes("NO `--watch`"), `--watch outside a NO-prohibition: ${line}`);
+  assert.ok(ops.includes("location ~* ^/api/auth/"), "ops item 2 (vhost) must describe the case-insensitive auth location: location ~* ^/api/auth/");
+  assert.ok(!ops.includes("location /api/auth/"), "ops item 2 (vhost) must not claim the prefix-only auth location: location /api/auth/");
 });
 
-test("D4b DoD: secret sweep 0, silent-boot-green cites, staging warning, boxed F2 warning", () => {
+test("D4b DoD: secret sweep 0, silent-boot-green cites, staging warning, direct-origin TLS notes", () => {
   assert.equal((doc.match(/(DP_SESSION_KEY|DRIVEJUKE_TOKEN_KEY|GOOGLE_CLIENT_SECRET)=[A-Za-z0-9+/]/g) ?? []).length, 0, "secret sweep: no key=value material in runbook");
   assert.ok(doc.includes("static.ts:13-15") && doc.includes("healthz.ts:7") && doc.includes("gates are the health signal"), "silent-boot-green failure mode documented (static.ts:13-15 / healthz.ts:7 / gates are the health signal)");
   assert.ok(!doc.includes("NO `.gitignore` exists") && doc.includes("explicit-path staging is mandatory"), "Step 6/9: .gitignore now ships (SEC-STAGING-01); explicit-path staging remains mandatory");
   assert.ok(doc.includes(".gitignore"), "runbook must reference the shipped .gitignore");
-  const edge = doc.slice(doc.indexOf("## Edge/TLS notes"));
-  assert.ok(edge.includes("Flexible") && edge.includes("infinite"), "boxed Flexible-loop warning co-occurs in the Edge/TLS section");
+  const origin = doc.slice(doc.indexOf("## Origin/TLS notes"));
+  assert.ok(doc.includes("## Origin/TLS notes"), "deploy.md missing direct-origin section heading: ## Origin/TLS notes");
+  for (const lit of ["Spaceship", "HTTP-01", "certbot", "/etc/letsencrypt/live/drivejuke.madhudadi.com/fullchain.pem", "/etc/letsencrypt/live/drivejuke.madhudadi.com/privkey.pem", "Strict-Transport-Security", "max-age=63072000; includeSubDomains", "limit_req_status 429", "$binary_remote_addr", "direct-IP", "location ~* ^/api/auth/", "case-insensitive"]) assert.ok(origin.includes(lit), `Origin/TLS notes section missing direct-origin literal: ${lit}`);
+  assert.ok(!origin.includes("location /api/auth/"), "Origin/TLS notes must not claim the prefix-only auth location: location /api/auth/");
+  assert.ok(!origin.includes("includeSubDomains; preload"), "Origin/TLS notes STS value must not carry preload token: includeSubDomains; preload");
 });
 
 test("D4b cross-artifact: exact sudoers rule, first-deploy clone commands, healthz parity, secret names by name only", () => {
@@ -123,4 +138,20 @@ test("D5 anchors: docs/setup.md duality + privacy qualification + register write
   assert.ok(setup.includes("trust proxy"), "setup.md missing P2 no-trust-proxy revisit trigger");
   assert.ok(setup.includes("no-reverse-proxy-v1"), "setup.md missing literal superseded token no-reverse-proxy-v1");
   assert.ok(setup.includes("proxy_pass"), "setup.md missing live verbatim proxy_pass rule");
+});
+
+// Direct-origin global sweep (SEC-DIRECT-03/07): no Cloudflare-era term remains in either runbook (content-owned red).
+test("Direct-origin sweep: no Cloudflare-era term in docs/deploy.md or docs/setup.md", () => {
+  const terms: [string, RegExp][] = [
+    ["Cloudflare", /\bCloudflare\b/i],
+    ["Full (strict)", /Full \(strict\)/],
+    ["CF-CacheStatus", /\bCF-CacheStatus\b/],
+    ["Development Mode", /\bDevelopment Mode\b/i],
+    ["edge HSTS", /\bedge[ -]HSTS\b/i],
+    ["edge cache", /\bedge cache\b/i],
+    ["edge must never cache", /\bedge must never cache\b/i],
+    ["edge-side", /\bedge-side\b/i],
+    ["Edge/TLS", /\bEdge\/TLS\b/],
+  ];
+  for (const [name, src] of [["docs/deploy.md", doc], ["docs/setup.md", setup]] as [string, string][]) for (const [label, re] of terms) assert.ok(!re.test(src), `${name} still contains forbidden Cloudflare-era term: ${label}`);
 });
