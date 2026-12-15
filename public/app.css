@@ -41,3 +41,24 @@ body {
 /* a11y T8 must-fix: plyr #00b2ff accent fails 1.4.11/1.4.3 at 2.38:1 — pin darker accent; white on #0067b8 = 5.78:1 */
 :root { --plyr-video-control-background-hover: #0067b8; }
 :root { --plyr-control-toggle-checked-background: #0067b8; }
+
+/* S4 sign-in prompt: compact above-player block on the existing dark palette
+   (#15171b bg, #e7e9ec text); global focus outline intentionally not overridden. */
+.signin-host:empty { display: none; }
+.signin-prompt { padding: 1rem; margin-bottom: 0.5rem; }
+.signin-heading { font-size: 1.5rem; line-height: 1.2; margin: 0 0 0.75rem; }
+.signin-button {
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  background: #e7e9ec;
+  color: #15171b;
+  border: 0;
+  border-radius: 0.25rem;
+  font: inherit;
+  cursor: pointer;
+}
+.signin-button:disabled {
+  background: #a8adb5;
+  color: #15171b;
+  cursor: not-allowed;
+}

@@ -3,7 +3,7 @@ import "plyr/dist/plyr.css"; // ui-ux T8 carry: LOCAL plyr CSS rides the bundle 
 // Step-0 selection flow: the ONE queue.enqueue( per media selection lives inside mountBrowse's frozen T7 handler
 // (src/ui.ts); this root binds ONLY the dp:track fan-out — NEVER an enqueue-on-dp:track handler (it would loop).
 import { listFolder, type FileItem } from "./api.ts";
-import { startAuthPopup, popupAuthError, AUTH_REJECTED_MSG, type AuthApi, type Session } from "./auth.ts";
+import { startAuthPopup, popupAuthError, AUTH_REJECTED_MSG, SIGNIN_STATUS_IDLE, mountSignInPrompt, type AuthApi, type Session, type SignInPromptHandle } from "./auth.ts";
 import { bindKeys } from "./input.ts";
 import { attachPlaybackState, type KeyValueStore } from "./playbackState.ts";
 import { mountPlayer, type PlayerHandle } from "./player.ts";
@@ -22,10 +22,11 @@ const srcOf = (it: FileItem): string => { const s = (it as { src?: unknown }).sr
 
 const app = document.getElementById("app");
 if (app === null) throw new Error("missing #app mount root"); // fail-fast: the T6 shell pins exactly one #app
-const box = document.createElement("div"), status = document.createElement("div"), panel = document.createElement("div"), slot = document.createElement("div");
+const box = document.createElement("div"), status = document.createElement("div"), panel = document.createElement("div"), slot = document.createElement("div"), promptHost = document.createElement("div");
 box.className = "player"; // .player CSS reservation (aspect-ratio) holds the layout before the lazy first mount
 status.setAttribute("role", "status"); // a11y ADV-1: ONE status element carries boot/auth/player failures
-app.append(box, status, panel, slot); // player box + status + playlist panel (aria-live) + browse slot
+promptHost.className = "signin-host";
+app.append(promptHost, status, box, panel, slot); // prompt host + status + player box + playlist panel (aria-live) + browse slot
 
 const items: FileItem[] = []; // ruling ① ordered mirror — src/queue.ts exposes NO items accessor (O(1) index reads)
 let handle: PlayerHandle | null = null; // lazy FIRST-selection mount: an empty boot src would spuriously fire CODEC_UNSUPPORTED
@@ -51,18 +52,35 @@ const api: AuthApi = { me: async (): Promise<Session | null> => { const r = awai
 
 const onFatal = (err: unknown): void => { // A-1 router: boot/async rejections land in the role=status renderer
   const msg = err instanceof Error ? err.message : String(err);
-  if (/401|AUTH_REQUIRED/.test(msg)) { signIn(); return; } // api.ts carries `HTTP 401` on the MESSAGE (there is no .status)
-  if (/403|FORBIDDEN/.test(msg)) { show(AUTH_REJECTED_MSG); return; } // T12-D3 F1(iii): api.ts carries `HTTP 403` on the MESSAGE — stale-session defense-in-depth, shared literal
-  show(msg);
+  if (/401|AUTH_REQUIRED/.test(msg)) {
+    if (signInHandle !== null && !signingIn && signInHandle.button.disabled) signInHandle.reset(SIGNIN_STATUS_IDLE);
+    else showSignInPrompt();
+    return;
+  } // api.ts carries `HTTP 401` on the MESSAGE (there is no .status)
+  if (/403|FORBIDDEN/.test(msg)) { if (!signingIn) dismissSignInPrompt(); show(AUTH_REJECTED_MSG); return; } // T12-D3 F1(iii): api.ts carries `HTTP 403` on the MESSAGE — stale-session defense-in-depth, shared literal
+  if (signInHandle !== null && !signingIn && signInHandle.button.disabled) signInHandle.reset(msg);
+  else show(msg);
 };
-const signIn = (): void => {
+let signInHandle: SignInPromptHandle | null = null;
+let promptGen = 0;
+const onSignIn = async (): Promise<void> => {
   if (signingIn) return;
+  promptGen++;
   signingIn = true;
-  void startAuthPopup(window, api).then(() => { signingIn = false; boot(); }, (e: unknown) => { signingIn = false; onFatal(e); });
+  try { await startAuthPopup(window, api); } finally { signingIn = false; }
+  boot();
 };
+const showSignInPrompt = (): void => {
+  if (signInHandle !== null) return;
+  promptHost.replaceChildren();
+  signInHandle = mountSignInPrompt(promptHost, status, onSignIn);
+  promptGen++;
+};
+const dismissSignInPrompt = (): void => { signInHandle = null; promptHost.replaceChildren(); };
 const boot = (): void => {
+  const bootGen = promptGen;
   void listFolder() // composition LIST step (plan 419), doubling as the auth gate (unauthenticated ⇒ HTTP 401 throw)
-    .then(() => { const root = document.createElement("div"); slot.replaceChildren(root); mountBrowse(root); }) // fresh child per mount: click listeners never stack
+    .then(() => { if (bootGen === promptGen) { dismissSignInPrompt(); show(""); } const root = document.createElement("div"); slot.replaceChildren(root); mountBrowse(root); }) // fresh child per mount: click listeners never stack
     .catch(onFatal);
 };
 window.addEventListener("unhandledrejection", (ev) => { ev.preventDefault(); onFatal(ev.reason); }); // nav-time 401s route to the same prompt

@@ -50,3 +50,61 @@ export function startAuthPopup(win: AuthWin, api: AuthApi, opts?: AuthOpts): Pro
     timer = setTimeout(() => { void run(); }, pollMs); // FIRST me() lands at t=pollMs — never synchronously at start
   });
 }
+
+export const SIGNIN_HEADING = "Sign in required";
+export const SIGNIN_STATUS_IDLE = "Sign in to browse your Drive library.";
+export const SIGNIN_STATUS_PENDING = "Waiting for sign-in...";
+export const SIGNIN_BUTTON_LABEL = "Sign in with Google";
+/** Failure status for a rejected sign-in attempt: the shared rejected message verbatim, else prefixed retry copy. */
+export function signInFailureStatus(message: string): string {
+  return message === AUTH_REJECTED_MSG ? AUTH_REJECTED_MSG : `Sign-in failed: ${message}. Try again.`;
+}
+export interface SignInPromptHandle { element: HTMLElement; button: HTMLButtonElement; reset(statusText: string): void; }
+/**
+ * Mount the in-page sign-in prompt into `container` (caller guarantees it is empty) and set the idle status
+ * on `statusEl`. On resolution only the internal pending flag clears — the button stays disabled and the
+ * status stays pending (awaiting-boot state): the caller MUST then dismiss the prompt or call `reset()`.
+ */
+export function mountSignInPrompt(container: HTMLElement, statusEl: HTMLElement, onSignIn: () => Promise<void>): SignInPromptHandle {
+  const doc = container.ownerDocument;
+  const element = doc.createElement("div");
+  element.className = "signin-prompt";
+  const heading = doc.createElement("h1");
+  heading.className = "signin-heading";
+  heading.textContent = SIGNIN_HEADING;
+  const button = doc.createElement("button");
+  button.className = "signin-button";
+  button.setAttribute("type", "button");
+  button.textContent = SIGNIN_BUTTON_LABEL;
+  element.append(heading, button);
+  container.append(element);
+  statusEl.textContent = SIGNIN_STATUS_IDLE;
+  let pending = false;
+  button.addEventListener("click", () => {
+    if (pending) return; // double-click guard (the disabled attribute is the second guard)
+    pending = true;
+    button.disabled = true;
+    statusEl.textContent = SIGNIN_STATUS_PENDING;
+    let attempt: Promise<void>;
+    try { attempt = onSignIn(); } catch (err) { attempt = Promise.reject(err); }
+    void attempt.then(
+      () => { pending = false; }, // awaiting-boot (see doc comment): button/status unchanged
+      (err: unknown) => {
+        pending = false;
+        const msg = err instanceof Error ? err.message : String(err);
+        statusEl.textContent = signInFailureStatus(msg);
+        button.disabled = false;
+        button.focus(); // restore focus dropped when the focused button was disabled
+      },
+    );
+  });
+  return {
+    element,
+    button,
+    reset(statusText: string): void {
+      pending = false;
+      button.disabled = false;
+      statusEl.textContent = statusText; // caller-supplied status; no focus move (not user-initiated)
+    },
+  };
+}

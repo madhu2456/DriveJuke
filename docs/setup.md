@@ -26,7 +26,7 @@
 
 ## Run order & browser prereqs (NEW-03(b) tail)
 - **Build before serve:** run `npm run build` BEFORE `npm start` — v1 ships no runtime bundler; the server serves `dist/` as-is (seo #5b), so a skipped build ships stale or absent client code.
-- **Allow popups for `localhost`:** sign-in is a POPUP flow (server 302 → Google) with NO in-page fallback — a blocked popup means there is no way to log in (T10 a11y carry).
+- **Allow popups for `localhost`:** sign-in is via an in-page button (a user gesture): on an unauthenticated load the page shows `Sign in required`, `Sign in to browse your Drive library.`, and a `Sign in with Google` button at the top of the page; clicking it opens the sign-in popup (popup permission may still be needed for the popup itself, but a blocked/closed popup now surfaces `Sign-in failed: ... . Try again.` next to a retryable button instead of a blank tab) (T10 a11y carry).
 
 ## Reverts (M-09)
 - Pre-first-commit: `git update-ref -d HEAD` resets the unborn repo; after the first commit, per-task rollback is `git checkout HEAD -- <files>`.
@@ -66,7 +66,7 @@ Cumulative convention (§1.14 / NEW-04, human-facing home — no README by desig
 | # | Check (browser / DevTools / CLI) | Results |
 |---|---|---|
 | 1 | `npm start` → open `http://localhost:3000` (NOT `127.0.0.1`: cookie host must equal `redirectUri` host or every login dies `STATE_MISMATCH`; server binds `127.0.0.1`, `localhost` resolves there; `::1`-first resolution ⇒ refused — fix resolution, never widen the bind). Automated root smoke `GET /` ⇒ title is COVERED by `tests/e2e.test.ts`; this human check remains. | pending — user execution (e2e root smoke machine-covered) |
-| 2 | Popup Google sign-in — restricted-scope consent (`drive.readonly`); allow popups for localhost (no in-page fallback). | pending — user execution (state/dp_state replay machine-covered by e2e; N-C15: e2e does NOT follow the 302 — 4th host outside the seam) |
+| 2 | In-page Google sign-in button — on a 401 the prompt appears with heading `Sign in required`, status `Sign in to browse your Drive library.`, and a `Sign in with Google` button; clicking it opens the popup for restricted-scope consent (`drive.readonly`). | pending — user execution (state/dp_state replay machine-covered by e2e; N-C15: e2e does NOT follow the 302 — 4th host outside the seam) |
 | 3 | FIRST start playback: select/click a media row to play (the ranged request fires only on FIRST PLAY — nothing hits the proxy until then), THEN DevTools Network: same-origin `GET /api/files/{id}` with `Range` ⇒ `206` AND zero requests to any host other than our origin — watch `cdn.plyr.io` AND `googleapis.com` (C-04/C-11). | pending — user execution (`gate:cdn` + e2e upstream-header assertions machine-covered) |
 | 4 | Seek mid-file — playback resumes at the new position, bytes stream as ranged requests. | pending — user execution (R2 `private, no-store` + passthrough headers machine-covered by e2e) |
 | 5 | N/P keys advance the queue — NOTE: the keys are the ONLY queue control (no visible next/prev buttons, T10 carry). | pending — user execution (playlist/input behavior machine-covered by unit tests) |
@@ -96,10 +96,10 @@ Cumulative convention (§1.14 / NEW-04, human-facing home — no README by desig
 - a11y ADV-4: empty-name fallback for nameless files not implemented (blank row possible).
 - a11y ADV-5: target-size re-measure still pending the human walkthrough (T10 carry).
 - A-7: `.gitignore` exists (`.env`, `node_modules/`, `dist/`, `.data/`) — explicit-path staging remains mandatory regardless; NEVER `git add -A`/`git add .`, stage explicit paths only.
-- security LOW-1: `/401|AUTH_REQUIRED/` message-regex can false-trigger a sign-in popup if an upstream folder id contains "401" — cosmetic only.
+- security LOW-1: `/401|AUTH_REQUIRED/` message-regex can false-trigger the in-page sign-in prompt if an upstream folder id contains "401" — no popup opens until the user clicks `Sign in with Google` — cosmetic only.
 - T10 N/P-only control: keys are the only queue control, no visible queue buttons (strict 2.1.4: cannot be remapped or turned off).
 - T10 playlist rows inert: clicking a row does not jump playback — use N/P or re-select from the browse list.
-- T10 auth popup may be blocked (opens without a user gesture; no fallback button — allow popups for localhost).
+- T10 auth popup is click-initiated (a user gesture, so it is allowed); a blocked/closed popup surfaces `Sign-in failed: ... . Try again.` with a retryable `Sign in with Google` button instead of a blank tab.
 
 ## Naming (T12-D1)
 - Completed rename (T12-D1): bundle artifacts `driveplayer.js|css` → `drivejuke.js|css`; the token-key env identifier now uses the `DRIVEJUKE_` prefix (fresh values generated at first server-`.env` creation — D4b item 5); boot comment aligned to `DriveJuke boot`.
