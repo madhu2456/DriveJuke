@@ -34,16 +34,20 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_HOST_FINGERPRINT: ${{ secrets.SERVER_HOST_FINGERPRINT }}
         run: |
           set -euo pipefail
           mkdir -p ~/.ssh
           echo "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
-          # fingerprint (critic N6): pin the ED25519 host-key fingerprint out-of-band on first deploy — compare the ssh-keyscan fingerprint against the provider-published value, then keep the known_hosts line (host-key verification before exec)
+          ssh-keyscan -t ed25519 -H "$SERVER_HOST" > ~/.ssh/known_hosts.scan 2>/dev/null
+          ACTUAL_FINGERPRINT=$(ssh-keygen -lf ~/.ssh/known_hosts.scan | awk '{print $2}')
+          if [ "$ACTUAL_FINGERPRINT" != "$SERVER_HOST_FINGERPRINT" ]; then echo "host-key fingerprint mismatch: aborting before SSH connect" >&2; exit 1; fi
+          mv ~/.ssh/known_hosts.scan ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
           ssh -i ~/.ssh/id_ed25519 "$SERVER_USER@$SERVER_HOST" 'bash -e -s' << 'EOF'
             set -euo pipefail
-            PREV_SHA=$(git -C /opt/driveplayer rev-parse HEAD 2>/dev/null || echo "")   # critic M-a: captured BEFORE bootstrap/sync (empty on first deploy)
+            PREV_SHA=$(git -C /opt/driveplayer rev-parse --verify -q HEAD 2>/dev/null || echo "")   # critic M-a: captured BEFORE bootstrap/sync (empty on first deploy)
             mkdir -p /opt/driveplayer
             cd /opt/driveplayer
             if [ ! -d .git ]; then        # critic B-a: FIRST-deploy clone/bootstrap (runbook item 9)

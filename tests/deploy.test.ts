@@ -57,7 +57,8 @@ test("D4a workflow invariants (1/2): never-push, test-gates-deploy, bounded jobs
   assert.ok(flow.includes("49933ea5288caeca8642d1e84afbd3f7d6820020"), "setup-node SHA-pinned 49933ea5 # v4.4.0");
   assert.ok(flow.includes("needs: [test]") && flow.includes("if: github.ref == 'refs/heads/main'") && flow.includes("environment: production"), "deploy gated: needs + main-ref if + environment");
   assert.equal(times(flow, "timeout-minutes: 15"), 2, "timeout-minutes: 15 exactly twice");
-  assert.ok(flow.includes("PREV_SHA=$(git -C /opt/driveplayer rev-parse HEAD"), "PREV_SHA captured BEFORE sync");
+  assert.ok(flow.includes('PREV_SHA=$(git -C /opt/driveplayer rev-parse --verify -q HEAD 2>/dev/null || echo "")'), "PREV_SHA captured BEFORE sync (--verify -q: empty on first deploy, not literal HEAD)");
+  assert.equal(times(flow, "rev-parse HEAD"), 0, "bare rev-parse HEAD absent (bare form prints literal HEAD on unborn HEAD, defeating || echo \"\" fallback)");
   assert.ok(flow.includes('git reset --hard "$PREV_SHA"') && flow.includes("exit 1"), "rollback branch + fail-exit");
   assert.ok(flow.includes("concurrency:") && flow.includes("cancel-in-progress: false"), "concurrency guard with cancel-in-progress: false");
 });
@@ -78,7 +79,7 @@ test("D4a workflow invariants (2/2): sudo -n, bootstrap, healthz, build->gates->
   assert.ok(flow.includes("fingerprint"), "host-key fingerprint note present");
   assert.ok(flow.indexOf("npm run build") < flow.indexOf("gate:bundle") && flow.indexOf("gate:bundle") < flow.indexOf("gate:cdn") && flow.indexOf("gate:cdn") < flow.indexOf("sudo -n systemctl restart drivejuke"), "order: build -> BOTH gates -> restart (restart target contains drivejuke)");
   assert.ok(flow.includes("cd /opt/driveplayer") && unit.includes("WorkingDirectory=/opt/driveplayer"), "workflow cd matches unit WorkingDirectory=/opt/driveplayer");
-  for (const s of ["secrets.SSH_PRIVATE_KEY", "secrets.SERVER_HOST", "secrets.SERVER_USER"]) assert.ok(flow.includes(s), `name-only secret ref missing: ${s}`);
+  for (const s of ["secrets.SSH_PRIVATE_KEY", "secrets.SERVER_HOST", "secrets.SERVER_USER", "secrets.SERVER_HOST_FINGERPRINT"]) assert.ok(flow.includes(s), `name-only secret ref missing: ${s}`);
   assert.ok(!/BEGIN [A-Z ]* PRIVATE KEY/.test(flow), "no private-key material in workflow");
   const ips = flow.match(/\b\d+\.\d+\.\d+\.\d+\b/g) ?? [];
   assert.ok(ips.every((ip) => ip === "127.0.0.1"), `only loopback healthz IP permitted in workflow, found: ${ips}`);
@@ -127,7 +128,7 @@ test("D4b cross-artifact: exact sudoers rule, first-deploy clone commands, healt
   assert.ok(doc.includes(SUDOERS), "Gate 0 item 21: exact scoped NOPASSWD rule");
   assert.ok(doc.includes("git remote add origin https://github.com/madhu2456/DriveJuke.git") && doc.includes("git checkout -B main origin/main"), "first-deploy clone/bootstrap commands present");
   assert.ok(doc.includes("http://127.0.0.1:3004/healthz") && flow.includes("http://127.0.0.1:3004/healthz"), "healthz path runbook <-> workflow parity at NEWPORT 3004 (app route GET /healthz)");
-  for (const s of ["SSH_PRIVATE_KEY", "SERVER_HOST", "SERVER_USER"]) assert.ok(doc.includes(s), `secret name missing: ${s}`);
+  for (const s of ["SSH_PRIVATE_KEY", "SERVER_HOST", "SERVER_USER", "SERVER_HOST_FINGERPRINT"]) assert.ok(doc.includes(s), `secret name missing: ${s}`);
 });
 
 const setup = readFileSync(join(ROOT, "docs/setup.md"), "utf8");
@@ -154,4 +155,40 @@ test("Direct-origin sweep: no Cloudflare-era term in docs/deploy.md or docs/setu
     ["Edge/TLS", /\bEdge\/TLS\b/],
   ];
   for (const [name, src] of [["docs/deploy.md", doc], ["docs/setup.md", setup]] as [string, string][]) for (const [label, re] of terms) assert.ok(!re.test(src), `${name} still contains forbidden Cloudflare-era term: ${label}`);
+});
+
+test("D4a PREV_SHA first-deploy semantics", () => {
+  const capture = 'PREV_SHA=$(git -C /opt/driveplayer rev-parse --verify -q HEAD 2>/dev/null || echo "")';
+  const captureIdx = flow.indexOf(capture);
+  const syncIdx = flow.indexOf("git fetch origin main && git reset --hard origin/main");
+  const guardIdx = flow.indexOf('if [ -n "$PREV_SHA" ]');
+  assert.ok(captureIdx >= 0, `corrected PREV_SHA capture present: ${capture}`);
+  assert.ok(syncIdx >= 0, "sync literal present: git fetch origin main && git reset --hard origin/main");
+  assert.ok(guardIdx >= 0, 'guard literal present: if [ -n "$PREV_SHA" ]');
+  assert.ok(captureIdx < syncIdx, "PREV_SHA captured BEFORE sync (git fetch/reset --hard origin/main)");
+  assert.ok(captureIdx < guardIdx, 'PREV_SHA captured BEFORE rollback guard (if [ -n "$PREV_SHA" ])');
+  assert.ok(flow.includes('if [ -n "$PREV_SHA" ]'), "rollback guard retained");
+  assert.ok(flow.includes('git reset --hard "$PREV_SHA"'), "rollback reset retained");
+  assert.ok(flow.includes("exit 1"), "fail-exit retained after guarded rollback");
+});
+
+test("D4a fail-closed host-key verification (C1)", () => {
+  assert.equal(times(flow, ">> ~/.ssh/known_hosts"), 0, "no blind known_hosts append: >> ~/.ssh/known_hosts absent");
+  assert.equal(times(flow, "ssh-keyscan -H"), 0, "no bare ssh-keyscan -H append form");
+  assert.ok(flow.includes('SERVER_HOST_FINGERPRINT: ${{ secrets.SERVER_HOST_FINGERPRINT }}'), "env maps SERVER_HOST_FINGERPRINT from secrets");
+  assert.ok(flow.includes('ssh-keyscan -t ed25519 -H "$SERVER_HOST" > ~/.ssh/known_hosts.scan'), "keyscan to temp scan file only");
+  assert.ok(flow.includes("ssh-keygen -lf ~/.ssh/known_hosts.scan"), "fingerprint extracted via ssh-keygen -lf on scan file");
+  assert.ok(flow.includes("| awk '{print $2}'"), "field 2 (SHA256 token) extracted via awk");
+  assert.ok(flow.includes('[ "$ACTUAL_FINGERPRINT" != "$SERVER_HOST_FINGERPRINT" ]'), "exact compare actual vs expected fingerprint");
+  assert.ok(flow.includes("host-key fingerprint mismatch: aborting before SSH connect"), "mismatch abort message before connect");
+  assert.ok(flow.includes("mv ~/.ssh/known_hosts.scan ~/.ssh/known_hosts"), "verified scan installed via mv");
+  assert.ok(flow.includes("chmod 600 ~/.ssh/known_hosts"), "known_hosts installed mode 600");
+  const sshIdx = flow.indexOf("ssh -i ~/.ssh/id_ed25519");
+  assert.ok(sshIdx >= 0, "ssh connect line present");
+  assert.ok(flow.indexOf('[ "$ACTUAL_FINGERPRINT" != "$SERVER_HOST_FINGERPRINT" ]') < sshIdx, "compare/mismatch exit precedes ssh connect");
+  assert.ok(flow.indexOf("mv ~/.ssh/known_hosts.scan ~/.ssh/known_hosts") < sshIdx, "mv install precedes ssh connect");
+  assert.ok(doc.includes("SERVER_HOST_FINGERPRINT"), "doc names SERVER_HOST_FINGERPRINT secret");
+  assert.ok(doc.includes("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"), "doc gives out-of-band fingerprint command");
+  assert.ok(doc.includes("SHA256:"), "doc describes SHA256 fingerprint token");
+  assert.ok(!doc.includes("known_hosts append"), "doc must not retain known_hosts append wording");
 });
