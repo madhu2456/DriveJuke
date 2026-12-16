@@ -192,3 +192,27 @@ test("D4a fail-closed host-key verification (C1)", () => {
   assert.ok(doc.includes("SHA256:"), "doc describes SHA256 fingerprint token");
   assert.ok(!doc.includes("known_hosts append"), "doc must not retain known_hosts append wording");
 });
+
+// nvm-sourcing RED (fix_round 1/3): the remote `bash -s` heredoc session must load nvm before its
+// first `npm ci` (and thus also cover the rollback `npm ci` in the same session), because the server
+// node lives under nvm and is absent from the non-login SSH PATH. Verbatim bound forms for developer,
+// inserted after `cd /opt/driveplayer`:
+//   export NVM_DIR="$HOME/.nvm"
+//   [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+// Ordering is scoped to the remote session (after `cd /opt/driveplayer`): the workflow-global first
+// `npm ci` is the runner test job, which precedes the SSH heredoc and must not anchor this pin.
+test("D4a workflow nvm-sourcing: NVM_DIR export + guarded nvm.sh source before first remote npm ci", () => {
+  const exportRe = /export\s+NVM_DIR="\$HOME\/\.nvm"/;
+  const sourceRe = /\[\s*-s\s+"\$NVM_DIR\/nvm\.sh"\s*\]\s*&&\s*\.\s+"\$NVM_DIR\/nvm\.sh"/;
+  const cdIdx = flow.indexOf("cd /opt/driveplayer");
+  const exportIdx = flow.search(exportRe);
+  const sourceIdx = flow.search(sourceRe);
+  const remoteNpmCiIdx = cdIdx >= 0 ? flow.indexOf("npm ci", cdIdx) : -1;
+  assert.match(flow, exportRe, 'remote script must contain verbatim bound form: export NVM_DIR="$HOME/.nvm"');
+  assert.match(flow, sourceRe, 'remote script must contain verbatim bound form: [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"');
+  assert.ok(cdIdx >= 0, "anchor present: cd /opt/driveplayer (remote session start for npm-ci scoping)");
+  assert.ok(remoteNpmCiIdx >= 0, "remote npm ci present after cd /opt/driveplayer");
+  assert.ok(cdIdx < exportIdx, "NVM_DIR export occurs after cd /opt/driveplayer (bound insertion point, inside remote session)");
+  assert.ok(exportIdx < sourceIdx, "NVM_DIR export precedes nvm.sh sourcing");
+  assert.ok(sourceIdx < remoteNpmCiIdx, "nvm.sh sourcing occurs BEFORE first npm ci in the remote bash -s session");
+});

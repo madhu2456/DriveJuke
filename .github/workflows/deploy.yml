@@ -50,6 +50,8 @@ jobs:
             PREV_SHA=$(git -C /opt/driveplayer rev-parse --verify -q HEAD 2>/dev/null || echo "")   # critic M-a: captured BEFORE bootstrap/sync (empty on first deploy)
             mkdir -p /opt/driveplayer
             cd /opt/driveplayer
+            export NVM_DIR="$HOME/.nvm"
+            [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
             if [ ! -d .git ]; then        # critic B-a: FIRST-deploy clone/bootstrap (runbook item 9)
               git init
               git remote add origin https://github.com/madhu2456/DriveJuke.git
