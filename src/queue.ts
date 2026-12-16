@@ -27,11 +27,19 @@ export const queue = {
     current -= 1;
     emitTrack();
   },
+  jump(index: number): void {
+    if (!Number.isInteger(index) || index < 0 || index >= items.length || index === current) return; // clamp: no move, no event (empty ⇒ index >= items.length)
+    current = index;
+    emitTrack();
+  },
   clear(): void {
     items.length = 0;
     current = -1; // emits nothing (per-test isolation)
   },
   get index(): number {
     return current; // -1 when empty; clamped in-bounds otherwise
+  },
+  get length(): number {
+    return items.length;
   },
 };

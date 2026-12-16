@@ -81,3 +81,61 @@ test("m6 style-quality pick: app.css is the single local stylesheet — #app sty
   assert.ok(!/url\(/i.test(css), "zero url() references in the shell stylesheet (no webfonts, no remote assets)");
   assert.ok(!/https?:\/\//i.test(css), "zero remote URL literals in public/app.css");
 });
+
+// --- UI17 fix-round RED (fix_round 1/3, ui-ux Step 17 UI17-01/02/04 + critic placeholder residual) ---
+// CSS pins over public/app.css (the `css` source read under the fixture lock in before() above).
+// BOUND LITERALS for developer, verbatim: [data-kind="folder"]::before with content "\u25B8" (▸),
+// border color #6e7787, placeholder color #a8adb5, selector #app li button:hover.
+// Border-token method chosen after grepping public/app.css this run: `#2c313a` occurs EXACTLY 3 times
+// (lines 64/83/135 today — #app li button, #app nav button, .player-bar button) and ZERO times in the
+// frozen .signin block (.signin-button uses `border: 0`). Global absence is therefore the robust pin:
+// no scoped .signin exception is needed, and a leftover #2c313a anywhere fails the gate.
+function cssRuleBody(re: RegExp): string {
+  const m = re.exec(css);
+  assert.ok(m !== null, `CSS rule matching ${String(re)} is present in public/app.css`);
+  return (m as RegExpExecArray)[1] ?? "";
+}
+
+test("UI17-01 folder row treatment: [data-kind=\"folder\"]::before rule present with content containing the \u25B8 glyph", () => {
+  const body = cssRuleBody(/\[data-kind="folder"\]\s*::before[^{}]*\{([^}]*)\}/);
+  assert.match(body, /content\s*:/, "folder ::before rule declares a content property");
+  assert.ok(body.includes("\u25B8"), "folder ::before content contains the \u25B8 (▸) glyph verbatim — RED today: zero [data-kind] CSS rules, folder/media rows identical");
+});
+
+test("UI17-02 border token >=3:1: #6e7787 present as the border color in row/nav/player-bar button rules and legacy #2c313a absent from public/app.css", () => {
+  assert.ok(css.includes("#6e7787"), "PIN: border token #6e7787 present in public/app.css — RED today: token absent (all three rules still use #2c313a at ~1.37:1)");
+  assert.ok(!css.includes("#2c313a"), "PIN: legacy #2c313a ABSENT everywhere in public/app.css (grep-verified baseline: exactly 3 Step-12 occurrences, none in the frozen .signin block)");
+  // Base selectors tightened to `button\s*\{` (critic C1, fix_round 2/3): a :disabled/:hover variant
+  // rule placed before the base rule must never be first-matched as the base body, in any placement order.
+  for (const sel of [/\#app\s+li\s+button\s*\{([^}]*)\}/, /\#app\s+nav\s+button\s*\{([^}]*)\}/, /\.player-bar\s+button\s*\{([^}]*)\}/]) {
+    const body = cssRuleBody(sel);
+    assert.match(body, /border[^;]*#6e7787/, `rule ${String(sel)} uses #6e7787 as its border color`);
+    assert.ok(!body.includes("#2c313a"), `rule ${String(sel)} carries no legacy #2c313a border`);
+  }
+});
+
+test("UI17 placeholder contrast: #browse-search::placeholder rule present with color #a8adb5", () => {
+  const body = cssRuleBody(/\#browse-search::placeholder[^{}]*\{([^}]*)\}/);
+  assert.match(body, /color\s*:/, "#browse-search::placeholder declares a color");
+  assert.ok(body.includes("#a8adb5"), "#browse-search::placeholder color is EXACTLY #a8adb5 — RED today: no ::placeholder rule (browser-default grey sampled ~3.89:1 < 4.5:1)");
+});
+
+test("UI17-04 hover: #app li button:hover rule present with a non-empty declaration body", () => {
+  const body = cssRuleBody(/\#app\s+li\s+button:hover[^{}]*\{([^}]*)\}/);
+  assert.ok(body.trim().length > 0, "#app li button:hover rule body is non-empty");
+  assert.match(body, /\w[^;]*:/, "#app li button:hover declares at least one property — RED today: zero :hover rules for browse rows");
+});
+
+// --- UI17-03-VIS fix-round RED (fix_round 2/3, ui-ux 17b CHANGES_REQUIRED major) ---
+// PIN (bound literals for developer): a `.player-bar button:disabled` author rule in
+// public/app.css whose body includes `opacity` and `cursor: not-allowed`
+// (precedent: frozen .signin-button:disabled at public/app.css:175 carries cursor: not-allowed).
+// RED today: no `.player-bar button:disabled` rule exists — the unconditional
+// `.player-bar button` rule (public/app.css:132) leaves disabled Prev/Next pixel-identical.
+// Placement before OR after public/app.css:132 is acceptable: the UI17-02 base selector
+// above is tightened to `button\s*\{` and cannot capture this :disabled variant (C1).
+test("UI17-03-VIS disabled player-bar buttons: .player-bar button:disabled rule present with opacity and cursor: not-allowed", () => {
+  const body = cssRuleBody(/\.player-bar\s+button:disabled[^{}]*\{([^}]*)\}/);
+  assert.ok(body.includes("opacity"), "PIN: .player-bar button:disabled body includes opacity — RED today: no such rule (disabled Prev/Next pixel-identical to enabled)");
+  assert.match(body, /cursor\s*:\s*not-allowed/, "PIN: .player-bar button:disabled body includes cursor: not-allowed (precedent .signin-button:disabled public/app.css:175)");
+});

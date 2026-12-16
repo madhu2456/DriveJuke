@@ -8,12 +8,14 @@ import type Plyr from "plyr";
 
 export interface PlayerLike {
   destroy(): void;
+  play?: () => Promise<void> | void | null;
 }
 
 export interface MountOptions {
   onEnded(): void;
   onError(code: string): void;
   createPlayer?: (el: HTMLVideoElement, opts: Record<string, unknown>) => PlayerLike;
+  playOnSelect?: boolean;
 }
 
 export interface PlayerHandle {
@@ -22,10 +24,10 @@ export interface PlayerHandle {
   destroy(): void;
 }
 
-/** Plan codec families: MP4/H.264/AAC, WebM/VP9/Opus/AV1, Ogg, FLAC — mp3 is deliberately excluded. */
+/** Plan codec families: MP4/H.264/AAC, WebM/VP9/Opus/AV1, Ogg, FLAC, MP3 (mp3/audio/mpeg) — all supported. */
 const PRIMARY_MIME: Record<string, string> = {
   mp4: "video/mp4", m4v: "video/mp4", m4a: "audio/mp4", webm: "video/webm",
-  ogg: "video/ogg", oga: "audio/ogg", ogv: "video/ogg", flac: "audio/flac",
+  ogg: "video/ogg", oga: "audio/ogg", ogv: "video/ogg", flac: "audio/flac", mp3: "audio/mpeg",
 };
 
 /** Fixed string table: HTMLMediaElement.error.code → the deterministic code surfaced to the UI. */
@@ -44,7 +46,20 @@ function extensionOf(name: string | undefined): string {
 }
 
 function createDefaultPlayer(el: HTMLVideoElement, opts: Record<string, unknown>): PlayerLike {
-  const Plyr = require("plyr") as new (target: HTMLVideoElement, options: Record<string, unknown>) => PlayerLike;
+  const mod: unknown = require("plyr");
+  type PlyrCtor = new (target: HTMLVideoElement, options: Record<string, unknown>) => PlayerLike;
+  const asRecord = (v: unknown): Record<string, unknown> | null =>
+    v !== null && (typeof v === "object" || typeof v === "function") ? (v as Record<string, unknown>) : null;
+  const modRecord = asRecord(mod);
+  const candidates: unknown[] = [
+    mod,
+    modRecord?.default,
+    modRecord?.Plyr,
+  ];
+  const Plyr = candidates.find((c): c is PlyrCtor => typeof c === "function");
+  if (Plyr === undefined) {
+    throw new TypeError("plyr constructor not callable: no module, default, or named candidate");
+  }
   return new Plyr(el, opts);
 }
 
@@ -57,10 +72,13 @@ export function mountPlayer(
   const el = doc.createElement("video");
   el.setAttribute("src", source.src);
   container.appendChild(el);
+  let reported = false;
   const mime = PRIMARY_MIME[extensionOf(source.title) || extensionOf(source.src)];
   if (mime === undefined) {
+    reported = true;
     options.onError("CODEC_UNSUPPORTED"); // unknown container, or no extension in title or src
   } else if (typeof el.canPlayType === "function" && el.canPlayType(mime) === "") {
+    reported = true;
     options.onError("CODEC_UNSUPPORTED"); // guarded consult — linkedom's video has no canPlayType
   }
   // F7 (T9 co-owned delta — ui-ux T8 gate finding 2): named handler consts so destroy() can unbind BOTH
@@ -84,11 +102,36 @@ export function mountPlayer(
   // via <use href="/plyr.svg#plyr-play">, and blankVideo:"" removes the remote default blank clip.
   // Net: no forwarded value may ever match /^https?:/ — no plyr default can egress the origin.
   const opts: Plyr.Options & Record<string, unknown> = { blankVideo: "", iconUrl: "/plyr.svg" };
-  const player = (options.createPlayer ?? createDefaultPlayer)(el, opts);
+  const attemptPlay = (player: PlayerLike): void => {
+    if (options.playOnSelect === true && typeof player.play === "function") {
+      try {
+        const r = player.play();
+        if (r && typeof (r as { catch?: unknown }).catch === "function") {
+          (r as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // swallowed, no onError
+      }
+    }
+  };
+  let player: PlayerLike;
+  try {
+    player = (options.createPlayer ?? createDefaultPlayer)(el, opts);
+  } catch (err) {
+    el.removeEventListener("error", errorHandler);
+    el.removeEventListener("ended", endedHandler);
+    el.remove();
+    if (!reported) {
+      options.onError("PLAYER_INIT_FAILED");
+    }
+    throw err;
+  }
+  attemptPlay(player);
   return {
     el,
     switchSource(src: string): void {
       el.setAttribute("src", src); // in-place rewrite: no rebind, no remount, player stays alive
+      attemptPlay(player);
     },
     destroy(): void {
       el.removeEventListener("error", errorHandler); // F7: unbind BEFORE teardown — post-destroy dispatches are inert

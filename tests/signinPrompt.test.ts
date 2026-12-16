@@ -1,7 +1,7 @@
 // S1 RED: 8 pinned sign-in-prompt tests, seam absent pre-S2; namespace read (authD3 pattern) => assertion RED, never import error.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
@@ -16,6 +16,18 @@ const seam = authSeam as unknown as Seam; // pinned shape cast: undefined member
 const fresh = (): HTMLElement => parseHTML('<div id="app"></div>').document.querySelector("#app") as HTMLElement;
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r)); // drains microtasks; setImmediate never mocked (playlist pattern)
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
+// ENOENT tolerance NARROWED to transient fixture basenames only (SEC hardening, critic info on 568c41ef):
+// a parallel gate fixture (cdnGate src/t5cdn.ts|t5hard.ts; bundleGate src/main.ts-when-fixture|src/t5.css,
+// each created then deleted in its finally) can vanish between walk()'s readdir list and this read. Only
+// those basenames may be skipped on ENOENT; a vanished REAL src file now rethrows instead of being silently
+// skipped. Every other error rethrows. Fixed-path reads stay strict.
+const TRANSIENT_SRC_BASENAMES = new Set(["main.ts", "t5.css", "t5cdn.ts", "t5hard.ts"]);
+function readSrcWalked(f: string): string | null {
+  try { return readFileSync(f, "utf8"); } catch (e) {
+    if ((e as { code?: unknown } | null)?.code === "ENOENT" && TRANSIENT_SRC_BASENAMES.has(basename(f))) return null;
+    throw e;
+  }
+}
 type Popup = { closed: boolean; location?: { search?: string } };
 function authRig(answer: Session | null): { popup: Popup; openCalls: string[]; ctl: { calls: number; answer: Session | null }; onSignIn: () => Promise<void> } {
   const popup: Popup = { closed: false }, openCalls: string[] = [], ctl = { calls: 0, answer };
@@ -120,7 +132,7 @@ test("S1-7 formatter pins + main.ts source pins + no-auto-popup absence pin (onF
   assert.ok(!slice.includes("startAuthPopup("), "ABSENCE PIN: onFatal NEVER initiates a popup directly (gesture-only sign-in)");
   assert.equal((main.match(/startAuthPopup\(/g) ?? []).length, 1, "EXACTLY ONE startAuthPopup( in main.ts (inside the click callback only)");
   assert.doesNotMatch(main, /const signIn\b/, "old auto-popup function 'const signIn' deleted");
-  const allSrc = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).map((f) => readFileSync(f, "utf8")).join("\n");
+  const allSrc = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).map((f) => readSrcWalked(f)).filter((t): t is string => t !== null).join("\n");
   for (const lit of [HEADING, IDLE, PENDING, LABEL, REJECTED]) assert.equal(allSrc.split(lit).length - 1, 1, `bound literal occurs EXACTLY ONCE across src/ (single-source): ${lit}`);
 });
 

@@ -60,7 +60,7 @@
 //   mocked) drains microtasks after each tick.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
@@ -81,6 +81,18 @@ type ApiCtl = { calls: number; answer: Session | null };
 type Popup = { closed: boolean; location?: { search?: string } }; // N2 (plan-sanctioned): optional location seam for the D3 rejection rigs — existing { closed: false } literals stay assignable
 type Rig = { win: EventTarget & { open(url: string): Popup }; popup: Popup; openCalls: string[]; ctl: ApiCtl; box: { out: Outcome } };
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
+// ENOENT tolerance NARROWED to transient fixture basenames only (SEC hardening, critic info on 568c41ef):
+// a parallel gate fixture (cdnGate src/t5cdn.ts|t5hard.ts; bundleGate src/main.ts-when-fixture|src/t5.css,
+// each created then deleted in its finally) can vanish between walk()'s readdir list and this read. Only
+// those basenames may be skipped on ENOENT; a vanished REAL src file now rethrows instead of being silently
+// skipped. Every other error rethrows. Fixed-path reads stay strict.
+const TRANSIENT_SRC_BASENAMES = new Set(["main.ts", "t5.css", "t5cdn.ts", "t5hard.ts"]);
+function readSrcWalked(f: string): string | null {
+  try { return readFileSync(f, "utf8"); } catch (e) {
+    if ((e as { code?: unknown } | null)?.code === "ENOENT" && TRANSIENT_SRC_BASENAMES.has(basename(f))) return null;
+    throw e;
+  }
+}
 const fresh = (): HTMLElement => parseHTML('<div id="app"></div>').document.querySelector("#app") as HTMLElement;
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r)); // NOT a sleep: drains microtasks, setImmediate never mocked
 function press(win: EventTarget, key: string): void { // F8 probe: node Event + defineProperty carries `key` (KeyboardEvent ctor absent)
@@ -178,7 +190,7 @@ test("H-02 DOM half 2 (plan 428): three hostile names enqueue through the REAL q
   assert.equal(container.querySelectorAll("script, img, svg").length, 0, "hostile markup NEVER materialises as elements (textContent/setAttribute only)");
   for (const p of payloads) assert.ok((container.textContent ?? "").includes(p), `payload round-trips VERBATIM as inert text: ${p}`);
   assert.equal((globalThis as { pwned?: unknown }).pwned, undefined, "no window.pwned side-effect — zero script elements, nothing executed");
-  const hits = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).filter((f) => /innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(readFileSync(f, "utf8")));
+  const hits = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).filter((f) => { const text = readSrcWalked(f); return text !== null && /innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(text); });
   assert.deepEqual(hits, [], "repo-wide innerHTML-class grep over ALL of src/ is EMPTY (plan 428 — binds current and future files)");
 });
 
@@ -218,7 +230,7 @@ test("error-token rendering source pin — option (i), ZERO seam invention (plan
 
 test("n5 + ui-ux T8 deferred carry (plan 429 + 431) source pins: repo-wide zero console.log/debug/debugger over src/ (stub console.log must DIE), local plyr/dist/plyr.css import present, zero URL-form imports", () => {
   const main = readMain(); // ≥50-char guard = non-vacuity for the doesNotMatch
-  const hits = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).filter((f) => /console\.(log|debug)|debugger/.test(readFileSync(f, "utf8")));
+  const hits = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).filter((f) => { const text = readSrcWalked(f); return text !== null && /console\.(log|debug)|debugger/.test(text); });
   assert.deepEqual(hits, [], "plan-429 EXACT grep over ALL of src/ — RED today: src/main.ts's stub console.log is listed here");
   assert.match(main, /import\s+["']plyr\/dist\/plyr\.css["']/, "ui-ux T8 carry: main.ts imports the LOCAL plyr CSS (bundled to /drivejuke.css) — RED: the T6 stub lacks it");
   assert.ok(!/import\s+["']https?:/.test(main), "every main.ts import is a LOCAL bare path, never a URL module (C-11/no-CDN) — and the CSS import is WHY this file must never import main.ts");
@@ -344,6 +356,113 @@ test("T12-D3: main.ts stale-session defense — onFatal /403|FORBIDDEN/ branch, 
   assert.match(main, /403\|FORBIDDEN/, "R10/F1(iii): onFatal gains the /403|FORBIDDEN/ branch (today: absent — a stale session renders the raw 'HTTP 403' text)");
   assert.match(main, /popupAuthError\(window\.location\.search\)/, "R10/F1(ii): boot reads auth_error and shows WITHOUT boot() (else nested popup chain)");
   assert.ok(main.includes("AUTH_REJECTED_MSG"), "parent shows the SHARED identifier — never a drifted literal copy");
-  const n = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).reduce((k, f) => k + readFileSync(f, "utf8").split("access restricted — invite-only").length - 1, 0);
+  const n = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts")).reduce((k, f) => { const text = readSrcWalked(f); return text === null ? k : k + text.split("access restricted — invite-only").length - 1; }, 0);
   assert.equal(n, 1, "DoD literal single-source: the message text exists EXACTLY ONCE across src/ (the AUTH_REJECTED_MSG definition)");
+});
+
+// --- Step 2 RED (plan 984f27ab, architect cabc31dd ACCEPTED items 3/8/9): PLJUMP / BARPIN / NOWPLAY ---
+// renderPlaylist's onSelect? param does not exist yet — cast through unknown so typecheck stays green while
+// the runtime assertions go RED (authD3 cast precedent above). Exact BARPIN/NOWPLAY pins chosen for developer
+// Step 11 (recorded in tester artifact): substrings 'player-bar', '"Previous"', '"Next"', 'Previous track',
+// 'Next track', /queue\.prev\(\)/, /queue\.next\(\)/, 'now-playing', exact hint literal, and
+// /\.textContent\s*=\s*\w+\.item\.name/ scoped to the dp:track handler slice before mountPlayer(.
+type RenderPlaylistOnSelect = (container: HTMLElement, items: FileItem[], index: number, onSelect?: (index: number) => void) => void;
+
+test("PLJUMP renderPlaylist onSelect: click AFTER >=2 items rendered invokes onSelect(index) exactly once per click (row1=>0, row2=>1), playlist never pre-filters the current row; omitted onSelect click is a harmless no-op", () => {
+  const container = fresh();
+  const seen: number[] = [];
+  (renderPlaylist as unknown as RenderPlaylistOnSelect)(container, [T1, T2, T3], 0, (index: number): void => {
+    seen.push(index);
+  });
+  const buttons = [...container.querySelectorAll("button")] as HTMLElement[];
+  assert.equal(buttons.length, 3, ">=2 items rendered ⇒ 3 row buttons present (non-vacuous click surface)");
+  buttons[0].click();
+  assert.deepEqual(seen, [0], "click row 1 (the CURRENT row at index 0) ⇒ onSelect(0) exactly once — playlist never pre-filters");
+  buttons[1].click();
+  assert.deepEqual(seen, [0, 1], "click row 2 ⇒ onSelect(1) exactly once more");
+  const bare = fresh();
+  renderPlaylist(bare, [T1, T2], 0);
+  const bareButtons = [...bare.querySelectorAll("button")] as HTMLElement[];
+  assert.doesNotThrow(() => bareButtons[0].click(), "omitted onSelect ⇒ row click is a harmless no-op (existing inert-button behavior pin)");
+  assert.equal(bareButtons.length, 2, "no-onSelect render still shows both rows after the inert click");
+});
+
+test("BARPIN player-bar source pins in src/main.ts: 'player-bar', Previous/Next button text + aria-labels, queue.prev()/queue.next() wiring", () => {
+  const main = readMain();
+  assert.ok(main.includes("player-bar"), "PIN: a div with className exactly 'player-bar' is created in src/main.ts (RED today: absent)");
+  assert.match(main, /"Previous"/, "PIN: Previous button textContent is exactly 'Previous'");
+  assert.match(main, /"Next"/, "PIN: Next button textContent is exactly 'Next'");
+  assert.ok(main.includes("Previous track"), "PIN: Previous button aria-label is exactly 'Previous track'");
+  assert.ok(main.includes("Next track"), "PIN: Next button aria-label is exactly 'Next track'");
+  assert.match(main, /queue\.prev\(\)/, "PIN: bar Previous click wires to queue.prev()");
+  assert.match(main, /queue\.next\(\)/, "PIN: bar Next click wires to queue.next()");
+});
+
+test("NOWPLAY now-playing source pins: 'now-playing' element, textContent=item.name inside the dp:track handler before mount, shortcut-hint exact text", () => {
+  const main = readMain();
+  assert.ok(main.includes("now-playing"), "PIN: a div with className exactly 'now-playing' is created in src/main.ts (RED today: absent)");
+  assert.ok(main.includes("Press n for next track and p for previous track"), "PIN: shortcut hint textContent is exactly 'Press n for next track and p for previous track'");
+  const handlerStart = main.indexOf('"dp:track"');
+  assert.ok(handlerStart >= 0, "src/main.ts registers a dp:track handler (slice anchor present)");
+  const bindIdx = main.indexOf("bindKeys(", handlerStart);
+  const slice = main.slice(handlerStart, bindIdx > handlerStart ? bindIdx : handlerStart + 1200);
+  const m = /\.textContent\s*=\s*\w+\.item\.name/.exec(slice);
+  assert.ok(m !== null, "PIN: inside the dp:track handler slice, now-playing updates via textContent = <x>.item.name on every track");
+  const mountIdx = slice.indexOf("mountPlayer(");
+  assert.ok(mountIdx === -1 || (m as RegExpExecArray).index < mountIdx, "PIN: the now-playing textContent update sits BEFORE the mountPlayer( branch in the handler (updates even if mount then fails)");
+});
+
+// --- UI17 fix-round RED (fix_round 1/3, ui-ux Step 17 UI17-03): BARSTATE ---
+// Actual dp:track handler in src/main.ts (read this run): `window.addEventListener("dp:track", (ev) => {
+// const d = (ev as CustomEvent<{ item: FileItem; index: number }>).detail; ...})` — detail var IS `d`,
+// so the bound regexes below use `d` verbatim (no adaptation needed). Element vars are prevBtn/nextBtn
+// (Step 11). BOUND PINS for developer, verbatim:
+//   initial:  /prevBtn\.disabled\s*=\s*true/  and  /nextBtn\.disabled\s*=\s*true/  (at button creation, src/main.ts)
+//   handler:  /prevBtn\.disabled\s*=\s*d\.index\s*<=\s*0/
+//             /nextBtn\.disabled\s*=\s*d\.index\s*>=\s*queue\.length/  (inside the dp:track handler slice)
+// NOTE on the nextBtn regex: it matches the PREFIX of the semantically correct form
+// `d.index >= queue.length - 1` (last index) as well as bare `>= queue.length`; developer should write
+// `- 1` — the regex deliberately does not forbid the suffix. Consumes the QLEN getter pinned in
+// tests/ui.test.ts. RED today: src/main.ts contains ZERO prevBtn.disabled/nextBtn.disabled assignments
+// (grep-verified this run; the only `.disabled` reads are signInHandle.button.disabled).
+test("UI17 BARSTATE Prev/Next disabled state: prevBtn.disabled=true + nextBtn.disabled=true initially, handler drives prevBtn.disabled=d.index<=0 and nextBtn.disabled=d.index>=queue.length", () => {
+  const main = readMain();
+  assert.match(main, /prevBtn\.disabled\s*=\s*true/, "PIN: prevBtn starts disabled at creation (prevBtn.disabled = true) — RED today: prevBtn created enabled-but-inert");
+  assert.match(main, /nextBtn\.disabled\s*=\s*true/, "PIN: nextBtn starts disabled at creation (nextBtn.disabled = true) — RED today: nextBtn created enabled-but-inert");
+  const handlerStart = main.indexOf('"dp:track"');
+  assert.ok(handlerStart >= 0, "src/main.ts registers a dp:track handler (slice anchor present)");
+  const bindIdx = main.indexOf("bindKeys(", handlerStart);
+  const slice = main.slice(handlerStart, bindIdx > handlerStart ? bindIdx : handlerStart + 1200);
+  assert.match(slice, /prevBtn\.disabled\s*=\s*d\.index\s*<=\s*0/, "PIN: inside the dp:track handler slice, prevBtn.disabled = d.index <= 0 (disabled at first track / clamp start)");
+  assert.match(slice, /nextBtn\.disabled\s*=\s*d\.index\s*>=\s*queue\.length/, "PIN: inside the dp:track handler slice, nextBtn.disabled = d.index >= queue.length (prefix of the correct queue.length - 1 form; disabled at last track / clamp end)");
+});
+
+// --- A11Y-18 focus fix RED (fix_round 1/3, a11y Step18 A11Y-18-01/02) ---
+// Actuals read this run from src/main.ts: panel var = `panel`, now-playing var = `nowPlaying`, bar vars =
+// `prevBtn`/`nextBtn`, dp:track detail var = `d` (`const d = (ev as CustomEvent<...>).detail`).
+// BOUND FORMS for developer, verbatim — ONE concrete panel-restore form chosen (querySelectorAll, not children):
+//   creation:  /nowPlaying\.tabIndex\s*=\s*-1/
+//   handler slice ("dp:track" .. bindKeys():
+//     /panel\.contains\(document\.activeElement\)/ captured BEFORE renderPlaylist( in the slice
+//     /panel\.querySelectorAll\(["']button["']\)\[d\.index\][^\n;]*\.focus\(\)/ after render (e.g. `panel.querySelectorAll("button")[d.index]?.focus()`)
+//     /document\.activeElement === prevBtn/
+//     /document\.activeElement === nextBtn/
+//     /nowPlaying\.focus\(\)/
+// RED today: src/main.ts has ZERO nowPlaying.tabIndex / .contains(document.activeElement) / querySelectorAll / .focus() /
+// document.activeElement comparisons (grep-verified this run) — every pin below fails for the expected assertion.
+test("A11Y-18 FOCUSPIN focus restoration: nowPlaying.tabIndex=-1, panel.contains capture + querySelectorAll(button)[d.index].focus() restore, activeElement===prevBtn/nextBtn + nowPlaying.focus() in dp:track handler", () => {
+  const main = readMain();
+  assert.match(main, /nowPlaying\.tabIndex\s*=\s*-1/, "PIN: nowPlaying.tabIndex = -1 at creation (programmatically focusable landing spot) — RED today: absent");
+  const handlerStart = main.indexOf('"dp:track"');
+  assert.ok(handlerStart >= 0, "src/main.ts registers a dp:track handler (slice anchor present)");
+  const bindIdx = main.indexOf("bindKeys(", handlerStart);
+  const slice = main.slice(handlerStart, bindIdx > handlerStart ? bindIdx : handlerStart + 1200);
+  const containsIdx = slice.search(/panel\.contains\(document\.activeElement\)/);
+  assert.ok(containsIdx >= 0, "PIN: handler captures panel.contains(document.activeElement) — RED today: absent");
+  const renderIdx = slice.indexOf("renderPlaylist(");
+  assert.ok(renderIdx >= 0 && containsIdx < renderIdx, "PIN: the panel.contains capture sits BEFORE renderPlaylist( in the handler slice (capture-before-render: the focused row is destroyed by the re-render)");
+  assert.match(slice, /panel\.querySelectorAll\(["']button["']\)\[d\.index\][^\n;]*\.focus\(\)/, "PIN: post-render focused-row restoration ends .focus() on panel.querySelectorAll('button')[d.index] (chosen concrete form) — RED today: absent");
+  assert.match(slice, /document\.activeElement === prevBtn/, "PIN: handler checks document.activeElement === prevBtn (self-disable guard) — RED today: absent");
+  assert.match(slice, /document\.activeElement === nextBtn/, "PIN: handler checks document.activeElement === nextBtn (self-disable guard) — RED today: absent");
+  assert.match(slice, /nowPlaying\.focus\(\)/, "PIN: handler moves focus via nowPlaying.focus() when a focused bar button self-disables — RED today: absent");
 });

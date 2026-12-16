@@ -34,7 +34,8 @@
 
 ## Browsing model (N-10, T4) — flat, no recursion
 - Listings are flat: `GET /api/folders/:folderId/files` returns exactly one folder level, and the folderless whole-library route `GET /api/files` (optional `folderId`/`q`/`pageSize`/`pageToken` query) is flat too — no folder recursion anywhere in v1.
-- Known v1 limitation (N-02): Google-native Docs/Sheets/Slides and shortcut mimetypes are excluded from listings by design (export-only) — the files.list mimeType predicate matches folders plus `video/*` and `audio/*` only.
+- Known v1 limitation (N-02): Google-native Docs/Sheets/Slides and shortcut mimetypes are excluded from listings by design (export-only) — the files.list mimeType predicate matches folders plus `video/*` and `audio/*` only. That `audio/*` scope includes MP3 (`audio/mpeg`), which the player treats as a supported primary MIME (`mp3` → `audio/mpeg` in `src/player.ts`); playback still consults `canPlayType`, and media the browser reports it cannot play surfaces an error status instead of playing.
+- Browse/player furnishings (iteration 1): folder rows carry a `▸` marker; before the first selection the player area is collapsed (`.player:empty { display: none; }`).
 
 ## Ledger notes (non-blocking label fixes)
 - Any "N-16" label on the §1.16 accidental cross-project-reference guard reads **NIT-10** (guard substance at T5).
@@ -67,9 +68,9 @@ Cumulative convention (§1.14 / NEW-04, human-facing home — no README by desig
 |---|---|---|
 | 1 | `npm start` → open `http://localhost:3000` (NOT `127.0.0.1`: cookie host must equal `redirectUri` host or every login dies `STATE_MISMATCH`; server binds `127.0.0.1`, `localhost` resolves there; `::1`-first resolution ⇒ refused — fix resolution, never widen the bind). Automated root smoke `GET /` ⇒ title is COVERED by `tests/e2e.test.ts`; this human check remains. | pending — user execution (e2e root smoke machine-covered) |
 | 2 | In-page Google sign-in button — on a 401 the prompt appears with heading `Sign in required`, status `Sign in to browse your Drive library.`, and a `Sign in with Google` button; clicking it opens the popup for restricted-scope consent (`drive.readonly`). | pending — user execution (state/dp_state replay machine-covered by e2e; N-C15: e2e does NOT follow the 302 — 4th host outside the seam) |
-| 3 | FIRST start playback: select/click a media row to play (the ranged request fires only on FIRST PLAY — nothing hits the proxy until then), THEN DevTools Network: same-origin `GET /api/files/{id}` with `Range` ⇒ `206` AND zero requests to any host other than our origin — watch `cdn.plyr.io` AND `googleapis.com` (C-04/C-11). | pending — user execution (`gate:cdn` + e2e upstream-header assertions machine-covered) |
+| 3 | FIRST start playback: before the first selection the player area is collapsed (empty `.player` hidden); click a media row — play-on-select is the default (`playOnSelect: true`), so the click itself starts playback (an MP3 track plays as `audio/mpeg` subject to the player's `canPlayType` consult; media the browser cannot play reports an error status instead), and the ranged request fires on that first play, THEN DevTools Network: same-origin `GET /api/files/{id}` with `Range` ⇒ `206` AND zero requests to any host other than our origin — watch `cdn.plyr.io` AND `googleapis.com` (C-04/C-11). | pending — user execution (`gate:cdn` + e2e upstream-header assertions machine-covered) |
 | 4 | Seek mid-file — playback resumes at the new position, bytes stream as ranged requests. | pending — user execution (R2 `private, no-store` + passthrough headers machine-covered by e2e) |
-| 5 | N/P keys advance the queue — NOTE: the keys are the ONLY queue control (no visible next/prev buttons, T10 carry). | pending — user execution (playlist/input behavior machine-covered by unit tests) |
+| 5 | Previous/Next advance the queue — use the visible `Previous`/`Next` buttons in the player bar (each disabled at its queue bound) or the `n`/`p` keys; the bar also shows the hint `Press n for next track and p for previous track` and the now-playing track name, and clicking a playlist row jumps playback to that row. | pending — user execution (playlist/input behavior machine-covered by unit tests) |
 | 6 | Fullscreen toggles on the player. | pending — user execution (plyr options machine-covered by `tests/player.test.ts`) |
 | 7 | Hostile-filename folder renders as inert TEXT (`<img src=x onerror=alert(1)>` never parses; H-02). | pending — user execution (hostile name served verbatim by e2e + repo-wide innerHTML sink grep empty) |
 | 8 | Delete the cookie (DevTools → Application) ⇒ next API call `401` ⇒ sign-in prompt appears. | pending — user execution (401 vocab machine-covered by e2e + unit tests) |
@@ -87,18 +88,18 @@ Cumulative convention (§1.14 / NEW-04, human-facing home — no README by desig
 - ADV-7: `X-Powered-By` and Express stack traces can surface on error paths (no helmet-style stripping).
 - T2 STATE_MISMATCH: state compare is cookie-host-dependent — browse host must equal `redirectUri` host (C-01 rule).
 - A-2: root listing truncates at 50 — the server passes `nextPageToken` through verbatim, but the CLIENT drops it (the field is never read from the response), and there is no paging UI in v1.
-- A-3: no search debounce/abort (frozen `ui.ts`) — one fetch per navigation, keystrokes fire sequentially.
+- A-3 (resolved in iteration 1): search input is debounced 200 ms (navigation cancels a pending search) — browse states show `Loading...`, then `No files in this folder` / `No files match your search`, and `Could not load files. Try again.` on failure.
 - N-C16: docs half of the authorize-host rule lives in code comments only — no gate enforces it.
 - seo A1/A2: advisory findings accepted with no change (no sitemap/robots work in v1).
 - seo #5b: build-before-serve is manual, no CI — forgetting `npm run build` ships a stale `dist/`.
-- a11y ADV-2: no `<main>` landmark in the shell markup.
-- a11y ADV-3: search input has an `aria-label` but no visible label.
+- a11y ADV-2 (resolved): the shell markup carries a `<main>` landmark (`<main id="app">` in `public/index.html`).
+- a11y ADV-3 (resolved in iteration 1): search input has a visible `Search files` label tied to the input, plus the same text as its `aria-label` and `placeholder`.
 - a11y ADV-4: empty-name fallback for nameless files not implemented (blank row possible).
 - a11y ADV-5: target-size re-measure still pending the human walkthrough (T10 carry).
 - A-7: `.gitignore` exists (`.env`, `node_modules/`, `dist/`, `.data/`) — explicit-path staging remains mandatory regardless; NEVER `git add -A`/`git add .`, stage explicit paths only.
 - security LOW-1: `/401|AUTH_REQUIRED/` message-regex can false-trigger the in-page sign-in prompt if an upstream folder id contains "401" — no popup opens until the user clicks `Sign in with Google` — cosmetic only.
-- T10 N/P-only control: keys are the only queue control, no visible queue buttons (strict 2.1.4: cannot be remapped or turned off).
-- T10 playlist rows inert: clicking a row does not jump playback — use N/P or re-select from the browse list.
+- T10 queue controls (iteration 1): the player bar shows visible `Previous` and `Next` buttons (disabled at the queue bounds) beside the now-playing name and the hint `Press n for next track and p for previous track`; the `n`/`p` keys still advance/retreat the queue.
+- T10 playlist rows (iteration 1): clicking a playlist row jumps playback to that track (`queue.jump`); before any selection the empty playlist shows `No tracks yet — pick a song from your library to start listening.`
 - T10 auth popup is click-initiated (a user gesture, so it is allowed); a blocked/closed popup surfaces `Sign-in failed: ... . Try again.` with a retryable `Sign in with Google` button instead of a blank tab.
 
 ## Naming (T12-D1)

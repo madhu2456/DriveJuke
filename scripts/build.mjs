@@ -10,8 +10,10 @@ if (!existsSync(entry)) {
   console.log("build: src/main.ts absent — skipping client build");
   process.exit(0);
 }
+const plyrEsmEntryPlugin = { name: "plyr-esm-entry", setup(b) { b.onResolve({ filter: /^plyr$/ }, () => ({ path: fileURLToPath(new URL("../node_modules/plyr/dist/plyr.mjs", import.meta.url)) })); }, };
 await build({
   entryPoints: [fileURLToPath(entry)],
+  plugins: [plyrEsmEntryPlugin],
   bundle: true,
   format: "esm",
   minify: true,

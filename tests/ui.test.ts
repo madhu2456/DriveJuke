@@ -15,7 +15,7 @@
 //   fetch seam  — src/api.ts calls globalThis.fetch (stubbed save/restore below; 200 {files:[…]} JSON).
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Event as DomEvent, parseHTML } from "linkedom";
@@ -89,11 +89,23 @@ function typeSearch(q: string): void {
 function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
 }
+// ENOENT tolerance NARROWED to transient fixture basenames only (SEC hardening, critic info on 568c41ef):
+// a parallel gate fixture (cdnGate src/t5cdn.ts|t5hard.ts; bundleGate src/main.ts-when-fixture|src/t5.css,
+// each created then deleted in its finally) can vanish between walk()'s readdir list and this read. Only
+// those basenames may be skipped on ENOENT; a vanished REAL src file now rethrows instead of being silently
+// skipped. Every other error rethrows. Fixed-path reads stay strict.
+const TRANSIENT_SRC_BASENAMES = new Set(["main.ts", "t5.css", "t5cdn.ts", "t5hard.ts"]);
+function readSrcWalked(f: string): string | null {
+  try { return readFileSync(f, "utf8"); } catch (e) {
+    if ((e as { code?: unknown } | null)?.code === "ENOENT" && TRANSIENT_SRC_BASENAMES.has(basename(f))) return null;
+    throw e;
+  }
+}
 
 test("H-02 repo-wide sink gate: grep -rnE 'innerHTML|outerHTML|insertAdjacentHTML|document.write' over ALL of src/ (recursively) finds ZERO — binds every current and future src file", () => {
   const files = walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts"));
   assert.ok(files.length >= 1 && files.includes(join(ROOT, "src", "main.ts")), "gate walks the whole src/ tree (main.ts present today)");
-  const hits = files.filter((f) => /innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(readFileSync(f, "utf8")));
+  const hits = files.filter((f) => { const text = readSrcWalked(f); return text !== null && /innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(text); });
   assert.deepEqual(hits, [], "no unsafe DOM sink anywhere under src/");
 });
 
@@ -250,4 +262,320 @@ test("A11y unit-halves: semantic <ul>/<li> rows + accessible names on the folder
   assert.ok(rootCtl && accessibleName(rootCtl).length > 0, "root breadcrumb control carries an accessible NAME");
   const input = container.querySelector("input");
   assert.ok(input && accessibleName(input).length > 0, "search input rendered with an accessible NAME (aria-label / label[for] / aria-labelledby)");
+});
+
+// --- Step 2 RED (plan 984f27ab, architect cabc31dd ACCEPTED item 3): QJUMP ---
+// queue.jump does not exist yet — cast through unknown so typecheck stays green while runtime goes RED.
+type JumpableQueue = { jump(index: number): void };
+function jumpQueue(index: number): void {
+  (queue as unknown as JumpableQueue).jump(index);
+}
+
+test("QJUMP jump(index): integer in-bounds non-current index MOVES current and emits exactly one dp:track with the jumped item", () => {
+  assert.equal(typeof (queue as unknown as JumpableQueue).jump, "function", "queue.jump(index) exists (RED today: undefined — jump seam not yet implemented)");
+  const events: CustomEvent<{ item: FileItem; index: number }>[] = [];
+  globalThis.window.addEventListener("dp:track", (e) => events.push(e as CustomEvent<{ item: FileItem; index: number }>));
+  queue.enqueue(V1); queue.enqueue(V2); queue.enqueue(V3);
+  assert.equal(queue.index, 2, "baseline: three enqueues select the last item (index 2)");
+  events.length = 0;
+  jumpQueue(1);
+  assert.equal(queue.index, 1, "jump(1) from index 2 MOVES current to 1");
+  assert.equal(events.length, 1, "successful jump emits EXACTLY ONE dp:track");
+  assert.equal(events[0].detail.item, V2, "dp:track detail.item is the jumped-to item (identity)");
+  assert.equal(events[0].detail.index, 1, "dp:track detail.index is the jumped-to index");
+  assert.deepEqual(Object.keys(events[0].detail).sort(), ["index", "item"], "jump dp:track detail shape is exactly {item, index}");
+});
+
+test("QJUMP jump no-ops: current / out-of-bounds / negative / NaN / non-integer / empty queue => ZERO events, current unchanged, never throws", () => {
+  assert.equal(typeof (queue as unknown as JumpableQueue).jump, "function", "queue.jump(index) exists (RED today: undefined — jump seam not yet implemented)");
+  const events: CustomEvent<{ item: FileItem; index: number }>[] = [];
+  globalThis.window.addEventListener("dp:track", (e) => events.push(e as CustomEvent<{ item: FileItem; index: number }>));
+  queue.enqueue(V1); queue.enqueue(V2); queue.enqueue(V3); queue.prev();
+  assert.equal(queue.index, 1, "baseline setup (via prev, not jump): current is index 1");
+  for (const bad of [1, 99, -1, Number.NaN, 0.5]) {
+    const before = events.length;
+    assert.doesNotThrow(() => jumpQueue(bad), `jump(${String(bad)}) is a silent no-op — never throws`);
+    assert.equal(queue.index, 1, `jump(${String(bad)}) leaves current unchanged at 1 (same / out-of-bounds / negative / NaN / non-integer)`);
+    assert.equal(events.length, before, `jump(${String(bad)}) emits ZERO dp:track events`);
+  }
+  queue.clear();
+  events.length = 0;
+  assert.equal(queue.index, -1, "baseline: empty queue reports index -1");
+  assert.doesNotThrow(() => jumpQueue(0), "jump(0) on an empty queue never throws");
+  assert.equal(queue.index, -1, "jump on empty queue leaves index at -1");
+  assert.equal(events.length, 0, "jump on empty queue emits ZERO dp:track events");
+});
+
+// --- Step 3 RED (plan 984f27ab, architect cabc31dd ACCEPTED item 6): 200ms search debounce + navigation
+// flush, search placeholder/visible label (id browse-search), browse-state role=status lifecycle (i)-(viii).
+// D3=NO: no load-more tests. Timing approach: real timers, 30ms keystroke gaps, ZERO-fetch check ~100ms after
+// the last keystroke (midway inside the 200ms window), then condition polling (`until`, 2s cap) for the single
+// debounced fetch — no fake timers, no fixed long sleeps except the >200ms trailing-window proofs in (vi)/(vii).
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+function browseStateEl(): HTMLElement {
+  const el = container.querySelector(".browse-state") as HTMLElement | null;
+  assert.ok(el, "browse-state element exists (class browse-state) — RED today: no browse-state element is created");
+  return el;
+}
+function jsonResponse(files: FileItem[]): Response {
+  return new Response(JSON.stringify({ files }), { status: 200, headers: { "content-type": "application/json" } });
+}
+function deferredResponse(): { promise: Promise<Response>; resolve: (r: Response) => void; reject: (e: unknown) => void; isSettled: () => boolean } {
+  let settled = false;
+  let resolve!: (r: Response) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<Response>((res, rej) => {
+    resolve = (r) => { settled = true; res(r); };
+    reject = (e) => { settled = true; rej(e); };
+  });
+  return { promise, resolve, reject, isSettled: () => settled };
+}
+// Deliberate-rejection capture: mountBrowse fires load() via a void schedule(), so an auth rethrow surfaces as a
+// process unhandledRejection in Node (browser equivalent: window "unhandledrejection" in src/main.ts, which
+// preventDefaults and routes to onFatal). node:test additionally fails any test carrying an unhandled rejection
+// via its own per-test listener, so we swap that listener out, capture and ASSERT the original reason, then
+// restore the saved listeners in stop() — the rejection is asserted, never laundered or swallowed silently.
+function captureUnhandled(): { errs: unknown[]; stop: () => void } {
+  const errs: unknown[] = [];
+  const on = (reason: unknown): void => { errs.push(reason); };
+  const saved = process.listeners("unhandledRejection") as Array<(reason: unknown) => void>;
+  process.removeAllListeners("unhandledRejection");
+  process.on("unhandledRejection", on);
+  return {
+    errs,
+    stop: () => {
+      process.off("unhandledRejection", on);
+      for (const l of saved) process.on("unhandledRejection", l);
+    },
+  };
+}
+
+test("Step3 (i) browse-state pin: div.browse-state role=status at mount, NO aria-live/alert/atomic attrs, initially hidden + empty, append order nav,label,search,stateEl", async () => {
+  mount(); // capture pins SYNCHRONOUSLY (before the queueMicrotask initial load settles), assert after settle so no stale load leaks into the next test
+  const el = container.querySelector(".browse-state") as HTMLElement | null;
+  const pin = {
+    tag: el?.tagName ?? null,
+    cls: el?.getAttribute("class") ?? null,
+    role: el?.getAttribute("role") ?? null,
+    ariaLive: el?.getAttribute("aria-live") ?? null,
+    ariaAtomic: el?.getAttribute("aria-atomic") ?? null,
+    hidden: el?.hidden ?? null,
+    text: el?.textContent ?? null,
+    kids: [...container.children].map((c) => c.tagName),
+  };
+  await until(() => calls.length >= 1, "initial load settles (default [] handler)");
+  await sleep(10);
+  assert.ok(el !== null, "browse-state element exists — RED today: mountBrowse appends only nav + search input");
+  assert.equal(pin.tag, "DIV", "browse-state is a div");
+  assert.equal(pin.cls, "browse-state", "browse-state className is EXACTLY 'browse-state'");
+  assert.equal(pin.role, "status", "browse-state role attribute is EXACTLY 'status' (never 'alert')");
+  assert.equal(pin.ariaLive, null, "browse-state carries NO aria-live attribute");
+  assert.equal(pin.ariaAtomic, null, "browse-state carries NO aria-atomic attribute");
+  assert.equal(pin.hidden, true, "browse-state is initially hidden=true (before any load settles)");
+  assert.equal(pin.text, "", "browse-state is initially empty (textContent === '')");
+  assert.deepEqual(pin.kids, ["NAV", "LABEL", "INPUT", "DIV"], "append order is nav, label, search, stateEl");
+});
+
+test("Step3 (ii) loading lifecycle: pending fetch => browse-state shown 'Loading...' + container aria-busy=true (rows stay); success>0 => hidden+empty, aria-busy removed", async () => {
+  const gate = deferredResponse();
+  let fetches = 0;
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async () => { fetches++; return gate.promise; }) as typeof fetch;
+  try {
+    mount();
+    await until(() => fetches >= 1, "initial fetch in flight (gate pending)");
+    const el = browseStateEl();
+    assert.equal(el.hidden, false, "load start: browse-state hidden=false (Loading shown before resolve)");
+    assert.equal(el.textContent, "Loading...", "load start text is EXACTLY 'Loading...'");
+    assert.equal(container.getAttribute("aria-busy"), "true", "load start: browse container aria-busy='true'");
+    gate.resolve(jsonResponse([V1, V2]));
+    await until(() => container.querySelectorAll("li").length === 2, "rows render after resolve");
+    await sleep(10);
+    assert.equal(el.hidden, true, "success with >0 files: browse-state hidden=true");
+    assert.equal(el.textContent, "", "success with >0 files: browse-state textContent === ''");
+    assert.equal(container.getAttribute("aria-busy"), null, "success: aria-busy attribute REMOVED (absent, not 'false')");
+  } finally {
+    if (!gate.isSettled()) gate.resolve(jsonResponse([]));
+    globalThis.fetch = prevFetch;
+    await sleep(0);
+  }
+});
+
+test("Step3 (iii) empty folder (q===''): stub resolves [] => browse-state shown, text EXACTLY 'No files in this folder'", async () => {
+  handler = () => ({ files: [] });
+  mount();
+  await until(() => calls.length >= 1 && (container.querySelector(".browse-state")?.textContent === "No files in this folder" || container.querySelector("ul") !== null), "empty root load settles");
+  await sleep(15);
+  const el = browseStateEl();
+  assert.equal(calls.length, 1, "empty-folder mount = exactly ONE fetch");
+  assert.equal(el.hidden, false, "empty success (q===''): browse-state shown (hidden=false)");
+  assert.equal(el.textContent, "No files in this folder", "empty-folder text is EXACTLY 'No files in this folder'");
+  assert.equal(container.getAttribute("aria-busy"), null, "empty success: aria-busy removed");
+});
+
+test("Step3 (iii) search-empty (q!==''): search stub resolves [] => browse-state shown, text EXACTLY 'No files match your search'", async () => {
+  serveMap();
+  mount();
+  await until(() => calls.length === 1 && container.querySelectorAll("li").length > 0, "root load with rows");
+  handler = () => ({ files: [] });
+  typeSearch("zzz-no-match");
+  await until(() => calls.length >= 2 && (container.querySelector(".browse-state")?.textContent === "No files match your search" || container.querySelector("ul") !== null), "search-empty load settles");
+  await sleep(15);
+  const el = browseStateEl();
+  assert.equal(calls[1].url.searchParams.get("q"), "zzz-no-match", "search fetch carries q verbatim");
+  assert.equal(el.hidden, false, "empty search result: browse-state shown (hidden=false)");
+  assert.equal(el.textContent, "No files match your search", "empty-search text is EXACTLY 'No files match your search'");
+  assert.equal(container.getAttribute("aria-busy"), null, "empty search success: aria-busy removed");
+});
+
+test("Step3 (iv) non-auth rejection: Error('HTTP 500') => browse-state shown EXACT 'Could not load files. Try again.', zero <ul>, aria-busy removed, error swallowed (NO rethrow), raw message never rendered", async () => {
+  const cap = captureUnhandled();
+  try {
+    handler = () => { throw new Error("HTTP 500"); };
+    mount();
+    await until(() => cap.errs.length > 0 || container.querySelector(".browse-state")?.textContent === "Could not load files. Try again.", "non-auth rejection settles");
+    await sleep(15);
+  } finally { cap.stop(); }
+  const el = browseStateEl();
+  assert.equal(el.hidden, false, "non-auth error: browse-state shown (hidden=false)");
+  assert.equal(el.textContent, "Could not load files. Try again.", "non-auth error text is EXACTLY 'Could not load files. Try again.'");
+  assert.equal(container.querySelectorAll("ul").length, 0, "non-auth error: ZERO <ul> elements after the failed load");
+  assert.equal(container.getAttribute("aria-busy"), null, "non-auth error: aria-busy removed");
+  assert.equal(cap.errs.length, 0, "non-auth error is SWALLOWED: load does not propagate (zero unhandled rejections captured)");
+  assert.ok(!(container.textContent ?? "").includes("HTTP 500"), "raw error message 'HTTP 500' is never rendered into the container");
+});
+
+async function runAuthTerminal(status: number): Promise<void> {
+  serveMap();
+  mount();
+  await until(() => calls.length === 1 && container.querySelectorAll("li").length === 2, "phase-1 root rows render");
+  const rowsBefore = container.querySelectorAll("li").length;
+  assert.equal(rowsBefore, 2, "baseline: phase-1 successful load rendered 2 rows (Album A + one.mp4)");
+  const authErr = new Error(`HTTP ${status}`);
+  const gate = deferredResponse();
+  let gateFetches = 0;
+  const prevFetch = globalThis.fetch;
+  const cap = captureUnhandled();
+  globalThis.fetch = (async () => { gateFetches++; return gate.promise; }) as typeof fetch;
+  try {
+    navButtons()[0].click(); // root crumb navigation triggers the load immediately (microtask schedule), not the search debounce
+    await until(() => gateFetches >= 1, "auth-phase fetch in flight (gate pending)");
+    const el = browseStateEl();
+    assert.equal(el.hidden, false, "auth phase loading: browse-state hidden=false before rejection lands");
+    assert.equal(el.textContent, "Loading...", "auth phase loading text is EXACTLY 'Loading...'");
+    assert.equal(container.getAttribute("aria-busy"), "true", "auth phase loading: container aria-busy='true'");
+    assert.equal(container.querySelectorAll("li").length, rowsBefore, "rows stay in place during the auth-phase load");
+    gate.reject(authErr);
+    await until(() => cap.errs.length > 0 || ((container.querySelector(".browse-state") as HTMLElement | null)?.hidden === true && container.getAttribute("aria-busy") === null), "auth rejection settles");
+    await sleep(15);
+    const st = browseStateEl();
+    assert.equal(container.getAttribute("aria-busy"), null, `HTTP ${status} terminal order: aria-busy removed`);
+    assert.equal(st.hidden, true, `HTTP ${status} terminal: browse-state hidden=true (auth renders neither loading nor error text)`);
+    assert.equal(st.textContent, "", `HTTP ${status} terminal: browse-state textContent === ''`);
+    assert.equal(container.querySelectorAll("li").length, rowsBefore, `HTTP ${status} terminal: pre-existing row count UNCHANGED (stale rows untouched)`);
+    assert.equal(cap.errs.length, 1, `HTTP ${status}: exactly ONE propagated rejection reaches the void load() caller`);
+    assert.equal(cap.errs[0], authErr, `HTTP ${status}: the ORIGINAL error is rethrown (identity), so main.ts unhandledrejection routes it to the sign-in prompt`);
+  } finally {
+    if (!gate.isSettled()) gate.reject(authErr);
+    await sleep(15); // let any phase propagation land in the capture before restoring the runner listener
+    cap.stop();
+    globalThis.fetch = prevFetch;
+  }
+}
+
+test("Step3 (v) AUTH TERMINAL HTTP 401: rows render, then rejecting load shows Loading, then terminal hidden+empty+busy-removed with rows UNCHANGED and the original error rethrown", async () => {
+  await runAuthTerminal(401);
+});
+
+test("Step3 (v) AUTH TERMINAL HTTP 403: identical terminal expectations to 401 (hidden+empty, busy removed, rows UNCHANGED, original error rethrown)", async () => {
+  await runAuthTerminal(403);
+});
+
+test("Step3 (vi) search debounce 200ms: rapid 'a'/'ab'/'abc' (30ms gaps) => ZERO fetches ~100ms after last keystroke, then exactly ONE fetch with q='abc'", async () => {
+  serveMap();
+  mount();
+  await until(() => calls.length === 1 && container.querySelectorAll("li").length > 0, "root load settled");
+  const base = calls.length;
+  typeSearch("a");
+  await sleep(30); // 30ms << 200ms debounce window: each keystroke must RESET the pending timer
+  typeSearch("ab");
+  await sleep(30);
+  typeSearch("abc");
+  await sleep(100); // ~100ms after the LAST keystroke: midway inside the 200ms window
+  assert.equal(calls.length, base, "ZERO search fetches before the 200ms debounce window elapses after the last keystroke — RED today: every keystroke fetches immediately");
+  await until(() => calls.length === base + 1, "single debounced fetch after the 200ms window");
+  await sleep(250); // trailing window: any uncancelled earlier-keystroke timer would fire an extra fetch here
+  assert.equal(calls.length, base + 1, "exactly ONE debounced fetch total for 3 rapid keystrokes");
+  assert.equal(calls[base].url.pathname, "/api/files", "debounced root search stays on the whole-library route");
+  assert.equal(calls[base].url.searchParams.get("q"), "abc", "debounced fetch carries the LATEST q='abc'");
+});
+
+test("Step3 (vii) navigation flush: type 'xyz' then folder-row click before 200ms => exactly ONE navigation fetch carrying q='xyz' + folder crumbs, timer cancelled (still one fetch after >250ms)", async () => {
+  serveMap();
+  mount();
+  await until(() => calls.length === 1 && container.querySelectorAll("li").length > 0, "root load settled");
+  const base = calls.length;
+  typeSearch("xyz"); // timer pending, q='xyz' captured — NO await between typing and the click (folder-row click is the recorded navigation choice)
+  pick("li button, li a", "Album A").click();
+  await until(() => calls.length >= base + 1, "navigation fetch lands");
+  await sleep(300); // >200ms past the keystroke: an uncancelled debounce timer would fire a trailing search fetch here
+  assert.equal(calls.length, base + 1, "exactly ONE fetch after navigation flush — pending debounce timer cancelled by navigation, no trailing fetch — RED today: the search microtask AND the navigation microtask each fetch");
+  assert.equal(calls[base].url.pathname, "/api/folders/fld-aaaaa/files", "the single navigation fetch targets the clicked folder (crumbs carried)");
+  assert.equal(calls[base].url.searchParams.get("q"), "xyz", "navigation fetch carries the captured q='xyz' (retained, not dropped by the flush)");
+  assert.ok(navButtons().some((s) => accessibleName(s).includes("Album A")), "breadcrumb shows the Album A segment after the flushed navigation");
+});
+
+test("Step3 (viii) search box pins: id='browse-search', VISIBLE label[for='browse-search'] text EXACTLY 'Search files', placeholder EXACTLY 'Search files', type=search + aria-label retained", async () => {
+  mount(); // capture pins synchronously, assert after the initial load settles (same anti-stale-load pattern as (i))
+  const inp = container.querySelector("input") as HTMLInputElement | null;
+  const byId = container.ownerDocument?.getElementById("browse-search") ?? null;
+  const label = container.querySelector('label[for="browse-search"]') as HTMLElement | null;
+  const pin = {
+    exists: inp !== null,
+    id: inp?.getAttribute("id") ?? null,
+    type: inp?.getAttribute("type") ?? null,
+    ariaLabel: inp?.getAttribute("aria-label") ?? null,
+    placeholder: inp?.getAttribute("placeholder") ?? null,
+    byIdTag: byId?.tagName ?? null,
+    byIdId: byId?.getAttribute("id") ?? null,
+    labelText: label?.textContent ?? null,
+    labelHidden: label?.hidden ?? null,
+    labelHasHiddenAttr: label?.hasAttribute("hidden") ?? null,
+  };
+  await until(() => calls.length >= 1, "initial load settles (default [] handler)");
+  await sleep(10);
+  assert.ok(pin.exists, "search input is rendered");
+  assert.equal(pin.id, "browse-search", "search input id is EXACTLY 'browse-search'");
+  assert.equal(pin.byIdTag, "INPUT", "getElementById('browse-search') resolves to the search input");
+  assert.equal(pin.byIdId, "browse-search", "getElementById('browse-search') element carries id 'browse-search'");
+  assert.equal(pin.type, "search", "search input keeps type='search'");
+  assert.equal(pin.ariaLabel, "Search files", "search input keeps aria-label 'Search files'");
+  assert.equal(pin.placeholder, "Search files", "search input placeholder is EXACTLY 'Search files'");
+  assert.equal(pin.labelText, "Search files", "visible label[for='browse-search'] textContent is EXACTLY 'Search files' — RED today: no label element exists");
+  assert.equal(pin.labelHidden, false, "label is visible (hidden property false)");
+  assert.equal(pin.labelHasHiddenAttr, false, "label carries no hidden attribute (visible)");
+});
+
+// --- UI17 fix-round RED (fix_round 1/3, ui-ux Step 17 UI17-03): QLEN ---
+// queue.length getter does not exist yet (src/queue.ts exports only the `queue` singleton + index getter;
+// NO createQueue factory exists in this repo — "fresh" below = the per-test cleared singleton, which
+// beforeEach resets via queue.clear()). Cast through unknown (QJUMP precedent above) so typecheck stays
+// green pre-fix while the runtime assertions go RED on `undefined`.
+// BOUND PIN for developer: `queue.length` — number getter, 0 when empty, live count after enqueue,
+// back to 0 after clear(); reading it never throws.
+type LengthedQueue = { readonly length: number };
+function queueLength(): number {
+  return (queue as unknown as LengthedQueue).length;
+}
+
+test("UI17 QLEN queue.length getter: 0 on empty (fresh/cleared), grows with enqueue (2 after two), clear() back to 0, never throws", () => {
+  assert.doesNotThrow(() => { void queueLength(); }, "reading queue.length on an empty queue never throws");
+  assert.equal(queueLength(), 0, "queue.length on empty queue is EXACTLY 0 — RED today: undefined (no length getter on src/queue.ts)");
+  assert.equal(typeof queueLength(), "number", "queue.length is a number getter (not a method, not undefined)");
+  queue.enqueue(V1);
+  assert.equal(queueLength(), 1, "queue.length grows with enqueue: 1 after one enqueue");
+  queue.enqueue(V2);
+  assert.equal(queueLength(), 2, "queue.length is EXACTLY 2 after two enqueues");
+  assert.doesNotThrow(() => { queue.clear(); void queueLength(); }, "clear() + queue.length read never throws");
+  assert.equal(queueLength(), 0, "queue.length returns to EXACTLY 0 after clear()");
 });
